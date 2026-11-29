@@ -1,0 +1,11 @@
+{
+  "name": "photo-to-sketch",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Convert a photo into a pen-plotter sketch (SVG) for an 8-pen plotter, 118x140mm bed.",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "serve": "python3 -m http.server 8123"
+  }
+}
