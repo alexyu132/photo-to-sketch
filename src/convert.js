@@ -198,7 +198,7 @@ export function convertImage(imageData, settings, pens, seedOrRng = DEFAULT_SEED
     addStroke, penAtPx, isPaper,
     ensureGrids() {
       if (!ctx.grids) {
-        ctx.grids = buildPortGrids({ W, H, mmPx, R, G, B, darkNC, userContrast, brightOff });
+        ctx.grids = buildPortGrids({ W, H, mmPx, R, G, B, darkNC });
       }
       return ctx.grids;
     },

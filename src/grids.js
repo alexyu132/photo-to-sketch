@@ -12,15 +12,16 @@ import { bilinear } from './image.js';
 import { srgbToLin } from './color.js';
 
 // Build the grids from the converter's image arrays. `img` carries the
-// image-space arrays (R/G/B channels, darkNC) plus W/H/mmPx and the
-// brightness/contrast settings.
+// image-space arrays (R/G/B channels, darkNC) plus W/H/mmPx.
 //
-// NOTE (AUDIT.md F4): the colour grid re-applies the brightness/contrast
-// transform to channels that already carry it. That is the pre-refactor
-// behaviour, preserved verbatim — it is invisible at defaults (0/0) and
-// changing it would change output for non-default settings.
+// R/G/B already carry the brightness/contrast/saturation adjustment
+// (convert.js `adjCh`), so the colour grid samples them directly —
+// re-applying the transform here was the F4 double-application bug
+// (Colour TSP, the only reader of pRgbG, lost pens at non-default
+// brightness/contrast). darkNC is likewise already adjusted, so the
+// darkness grids are single-adjusted too.
 export function buildPortGrids(img) {
-  const { W, H, mmPx, R, G, B, darkNC, userContrast, brightOff } = img;
+  const { W, H, mmPx, R, G, B, darkNC } = img;
   const oxm = (118 - W * mmPx) / 2, oym = (140 - H * mmPx) / 2;
   const pDarkG = new Float32Array(PGW * PGH);
   const pRgbG = new Uint8ClampedArray(PGW * PGH * 3);
@@ -34,11 +35,7 @@ export function buildPortGrids(img) {
     }
     pDarkG[gi] = bilinear(darkNC, W, H, fx, fy);
     for (let ch = 0; ch < 3; ch++) {
-      let v = bilinear(chans[ch], W, H, fx, fy) / 255;
-      v = (v - 0.5) * userContrast + 0.5 + brightOff;
-      if (v < 0) v = 0;
-      if (v > 1) v = 1;
-      pRgbG[gi * 3 + ch] = Math.round(v * 255);
+      pRgbG[gi * 3 + ch] = Math.round(bilinear(chans[ch], W, H, fx, fy));
     }
   }
   // Linear-light darkness on the same grid: the TSP / stipple samplers

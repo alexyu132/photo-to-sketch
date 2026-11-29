@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { convertImage, DEFAULT_SETTINGS } from '../src/convert.js';
+import { buildPortGrids } from '../src/grids.js';
 import { PALETTES, getPenSet } from '../src/pens.js';
-import { photoLike, greyGradient, makeImage } from './helpers.js';
+import { photoLike, greyGradient, makeImage, colourRamp } from './helpers.js';
 
 const SMALL = {
   // Small point counts so the TSP-family engines finish fast in tests.
@@ -142,4 +143,49 @@ test('stripe modulation modes all produce paths', () => {
     const result = convertImage(photoLike(), { shading: 'cmykstripes', stripeMod: mod }, getPenSet('bic'));
     assert.ok(result.pathCount > 0, `${mod} paths > 0`);
   }
+});
+
+// F4 regression: buildPortGrids must not re-apply brightness/contrast.
+// R/G/B already carry the adjustment (convert.js `adjCh`), so the colour
+// grid must sample them directly. Pre-fix, with brightness +100
+// (userContrast 1, brightOff 0.35) a flat 128 channel came back as 217,
+// and with contrast x2 a flat 200 came back as 255.
+test('F4: buildPortGrids samples the already-adjusted channels directly', () => {
+  const W = 120, H = 140, N = W * H;
+  const flat = (v) => { const a = new Uint8Array(N).fill(v); return a; };
+  const darkNC = new Float32Array(N).fill(0.5);
+  const grids = buildPortGrids({
+    W, H, mmPx: 0.8, R: flat(128), G: flat(128), B: flat(128), darkNC,
+    userContrast: 1, brightOff: 0.35, // ignored now; pre-fix these double-applied
+  });
+  const centre = (Math.floor(311 / 2) * 262 + Math.floor(262 / 2)) * 3;
+  assert.equal(grids.pRgbG[centre], 128, 'brightness must not be re-applied');
+  const grids2 = buildPortGrids({
+    W, H, mmPx: 0.8, R: flat(200), G: flat(200), B: flat(200), darkNC,
+    userContrast: 2, brightOff: 0,
+  });
+  assert.equal(grids2.pRgbG[centre], 200, 'contrast must not be re-applied');
+});
+
+// F4 regression, end to end through Colour TSP on the colour ramp.
+// Pre-fix numbers on this ramp (measured by stashing the fix):
+//   defaults            8 pens / 5,620 mm (unchanged by the fix)
+//   Brightness +100     3 pens / 3,382 mm — turquoise, violet, black lost
+//   Brightness +50, Contrast +50  7 pens — black lost
+//   Brightness -50      7 pens / 5,696 mm — sky lost
+// Post-fix: 7 pens / 5,329 mm, 8 pens / 5,357 mm, 8 pens / 5,723 mm.
+test('F4: Colour TSP keeps its pens at non-default brightness/contrast', () => {
+  const img = colourRamp();
+  const groups = (r) => (r.svg.match(/<g id="T[0-7]"/g) || []).map((g) => g.slice(7, 9));
+  const def = convertImage(img, { shading: 'colour', colPoints: 5000 }, getPenSet('bic'));
+  assert.equal(def.toolsUsed, 8, `defaults keep 8 pens, got ${groups(def)}`);
+  const bright = convertImage(img, { shading: 'colour', colPoints: 5000, brightness: 100 }, getPenSet('bic'));
+  assert.ok(bright.toolsUsed >= 7, `brightness +100 keeps >=7 pens, got ${groups(bright)}`);
+  assert.ok(bright.totalMm > 4000, `brightness +100 keeps its ink, got ${Math.round(bright.totalMm)} mm`);
+  assert.ok(groups(bright).includes('T5'), 'brightness +100 keeps turquoise');
+  assert.ok(groups(bright).includes('T7'), 'brightness +100 keeps violet');
+  const bc = convertImage(img, { shading: 'colour', colPoints: 5000, brightness: 50, contrast: 50 }, getPenSet('bic'));
+  assert.ok(groups(bc).includes('T0'), `brightness +50 / contrast +50 keeps black, got ${groups(bc)}`);
+  const dark = convertImage(img, { shading: 'colour', colPoints: 5000, brightness: -50 }, getPenSet('bic'));
+  assert.ok(groups(dark).includes('T3'), `brightness -50 keeps sky, got ${groups(dark)}`);
 });

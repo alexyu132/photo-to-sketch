@@ -34,3 +34,20 @@ export function greyGradient(W = 120, H = 140) {
     return [v, v, v];
   });
 }
+
+// A synthetic colour ramp: hue across x, lightness 0.2–0.6 down y, at
+// 0.9 saturation — every pen gets a region, so Colour TSP pen loss
+// from a colour-grid error shows up as missing pen groups.
+export function colourRamp(W = 120, H = 140) {
+  return makeImage(W, H, (x, y) => {
+    const h = (x / W) * 360, l = 0.2 + 0.4 * (y / H), s = 0.9;
+    const c = (1 - Math.abs(2 * l - 1)) * s, hp = h / 60;
+    const xx = c * (1 - Math.abs((hp % 2) - 1));
+    let r = 0, g = 0, b = 0;
+    if (hp < 1) { r = c; g = xx; } else if (hp < 2) { r = xx; g = c; }
+    else if (hp < 3) { g = c; b = xx; } else if (hp < 4) { g = xx; b = c; }
+    else if (hp < 5) { r = xx; b = c; } else { r = c; b = xx; }
+    const m = l - c / 2;
+    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  });
+}

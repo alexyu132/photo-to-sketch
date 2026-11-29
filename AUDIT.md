@@ -53,19 +53,36 @@ function untestable without a DOM). `buildField()` reads `$("smooth")` /
 controls are read once in `app.js` into a plain `settings` object that is
 passed down. No engine touches the DOM.
 
-### F4 — Suspected double application of Brightness/Contrast in the ported engines
+### F4 — Double application of Brightness/Contrast in Colour TSP (confirmed bug, FIXED 2026-11-29)
 `R/G/B` are already brightness/contrast-adjusted (`adjCh`) in the tone
 pipeline, and `darkNC`/`darkLin` derive from those adjusted channels
-(single application). But `buildPortGrids()` applies the same transform a
+(single application). But `buildPortGrids()` applied the same transform a
 second time when building `pRgbG`:
 `v = (v-0.5)*userContrast + 0.5 + brightOff` on the already-adjusted
-channels. At defaults (0/0) it is a no-op, so it is invisible in normal use;
-with Brightness/Contrast moved, TSP / Colour TSP / Stipple / Spiral /
-Dither see double-adjusted colours while their darkness stays
-single-adjusted. Almost certainly unintentional, but changing it changes
-output for non-default settings, so it is **left unchanged in this rework**
-and preserved verbatim (with a comment) — needs a product decision, not a
-silent refactor fix.
+channels. At defaults (0/0) it was a no-op, so it was invisible in normal use.
+
+Correction to the original note: only Colour TSP reads `pRgbG` (for pen
+assignment, paper cutoff, weighting). TSP, Stipple, Spiral and Dither read
+only the darkness grids (`pDarkG`/`pLinG`/`pGradG`, single-adjusted via
+`darkNC`) or `ctx.R/G/B` directly, so they were never affected.
+
+Confirmed and fixed: `buildPortGrids()` now samples the already-adjusted
+channels directly and no longer takes `userContrast`/`brightOff`. Measured
+on a synthetic colour ramp (hue across, lightness 0.2–0.6, `tests/helpers.js`
+`colourRamp`), Colour TSP, 5,000 points:
+
+| setting | pre-fix | post-fix |
+|---|---|---|
+| defaults | 8 pens / 5,620 mm | 8 pens / 5,620 mm (unchanged) |
+| Brightness +100 | 3 pens / 3,382 mm | 7 pens / 5,329 mm |
+| Brightness +50, Contrast +50 | 7 pens, black lost | 8 pens / 5,357 mm, black kept |
+| Brightness −50 | 7 pens, sky lost | 8 pens / 5,723 mm, sky kept |
+
+Regression tests in `tests/convert.test.js` (grid-level: a flat 128 channel
+stays 128 at Brightness +100 instead of coming back 217; end-to-end Colour
+TSP pen counts above) fail on the pre-fix code and pass after. Full suite
+66/66, and the equivalence harness vs the pre-fix code is byte-identical
+on all 23 scenarios (defaults / other engines unchanged).
 
 ### F5 — Pen swatch row goes stale on pen-set switch (real UI bug)
 The swatch row is built once at load from the default BIC set.
