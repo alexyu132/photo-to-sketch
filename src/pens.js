@@ -90,3 +90,62 @@ export function nearestPen(pens, r, g, b, colour) {
   }
   return best;
 }
+
+// Flow-field colour blending (2026-11-30): a colour between two pens
+// interleaves them stroke by stroke, the way Wave stripes interleaves
+// pens across a hue crossover — so an in-between hue reads as a blend
+// instead of banding to one pen. Per STROKE, never per segment: splitting
+// a stroke mid-way would explode the path count the way a fine dither
+// did in stripes (930 -> 4,626 paths).
+//
+// The pick is a deterministic function of the sampled colour and a
+// spatial dither value — never the session RNG — so re-converting the
+// same image reproduces the same SVG byte-for-byte.
+//   - Two nearest pens by OKLab distance (same metric as nearestPen).
+//     The second pen is picked with probability p, which is 0.5 when the
+//     colour is exactly equidistant and falls linearly to 0 at
+//     BLEND_RATIO_MAX. `dither` in [0, 1) is the spatial Bayer value at
+//     the stroke's seed (coarse 16 px cell, as in stripes), so
+//     neighbouring strokes interleave instead of all flipping together.
+//   - BLEND_RATIO_MAX = 1.35, measured: genuinely between-pens colours
+//     sit at 1.03 (dark blue, violet/blue) to 1.34 (orange, red/pink),
+//     while clearly-one-pen colours are 1.6+ (dusty rose 1.62, teal
+//     1.78, magenta 2.0). 1.30 would also work; 1.35 additionally
+//     catches dark violet (1.31, black/violet) at a ~6% flip rate.
+//   - BLEND_CHROMA_MIN = 0.08 (OKLab chroma sqrt(a^2+b^2)): muted
+//     colours must not blend. A tan wall (chroma 0.06) is "between"
+//     lime and sky in OKLab only because its a/b are near zero —
+//     interleaving lime and sky there would speckle a neutral area
+//     with colour. Greys are chroma 0 and never blend; saturated
+//     intermediates are 0.10+.
+export const FLOW_BLEND_RATIO_MAX = 1.35;
+export const FLOW_BLEND_CHROMA_MIN = 0.08;
+
+// Coarse 4x4 Bayer matrix, flattened row-major — the same values Wave
+// stripes uses, so the dither cell is 16 image px across.
+export const BAYER16 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+export function bayerDither(x, y) {
+  return (BAYER16[((Math.round(y) >> 2) & 3) * 4 + ((Math.round(x) >> 2) & 3)] + 0.5) / 16;
+}
+
+export function blendPenForLab(pens, lab, dither) {
+  let best = pens[0], second = null, d1 = 1e9, d2 = 1e9;
+  for (let i = 0; i < pens.length; i++) {
+    const L = pens[i].lab;
+    const d = Math.hypot(lab[0] - L[0], lab[1] - L[1], lab[2] - L[2]);
+    if (d < d1) { d2 = d1; second = best; d1 = d; best = pens[i]; }
+    else if (d < d2) { d2 = d; second = pens[i]; }
+  }
+  if (!second || d1 === 0) return best;
+  // Achromatic / muted colours never blend (see note above).
+  if (Math.hypot(lab[1], lab[2]) < FLOW_BLEND_CHROMA_MIN) return best;
+  const ratio = d2 / d1;
+  if (ratio >= FLOW_BLEND_RATIO_MAX) return best;
+  const p = 0.5 * (FLOW_BLEND_RATIO_MAX - ratio) / (FLOW_BLEND_RATIO_MAX - 1);
+  const dt = (dither === undefined || dither === null) ? 0.5 : dither;
+  return dt < p ? second : best;
+}
+
+export function blendPen(pens, r, g, b, dither) {
+  return blendPenForLab(pens, rgbToOklab(r, g, b), dither);
+}

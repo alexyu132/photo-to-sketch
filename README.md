@@ -14,7 +14,8 @@ src/
   convert.js        convertImage(imageData, settings, pens, seedOrRng):
                     tone pipeline, engine dispatch, contour pass, SVG build.
   color.js          sRGB <-> linear <-> OKLab, hue helpers
-  pens.js           BIC + EYEYE palettes, pen setup, nearestPen, plot order
+  pens.js           BIC + EYEYE palettes, pen setup, nearestPen, plot order,
+                    flow-field blend pen (blendPen, Bayer dither)
   geometry.js       simplify / RDP / Chaikin / pathLen / thinSine /
                     orderNN / mergeStrokes
   image.js          gaussBlur, bilinear sampling, streamline tracing
@@ -25,7 +26,8 @@ src/
   rng.js            Seeded LCG (default seed 1234567)
   constants.js      Bed size, line width, grid dims
   engines/
-    flow.js         Gradient hatch, Flow squiggle, Flow field
+    flow.js         Gradient hatch, Flow squiggle, Flow field (per-stroke
+                    colour blending: blendPen in pens.js, see below)
     stripes.js      Wave stripes (cmykstripes) + compensation tables
     ported.js       TSP, Colour TSP, Stipple, Spiral, Dither
     contours.js     FDoG contour tracing + de-overlap
@@ -62,6 +64,17 @@ pen-set switching, and night detection).
 
 ## Equivalence check
 
+Flow Field colour blending (2026-11-30): each flow-field stroke takes
+one pen from its average colour along the stroke (OKLab, `blendPen` in
+`pens.js`). Where the colour sits between two pens (OKLab distance
+ratio ≤ 1.35, chroma ≥ 0.08) the second pen is interleaved with a
+probability rising to 0.5 at equidistance, decided by a coarse 16 px
+Bayer dither at the stroke's seed — the Wave stripes idea, per stroke
+so the path count cannot explode, and deterministic (same image, same
+SVG). Solid pen colours, greys and muted colours never blend; colour
+off stays black-only. This intentionally changes Flow Field output for
+in-between colours; every other engine is byte-identical.
+
 The refactor was verified by comparing the exported SVG byte-for-byte
 against the pre-refactor single-file page, across 23 scenarios (all 10
 engines, both pen sets, monochrome/gaps/AM/FM stripes, tone and density
@@ -82,9 +95,10 @@ All 23 scenarios are byte-identical. Two caveats (see AUDIT.md):
   engines, because their tour optimisers are wall-clock budgeted
   (`performance.now()`). Re-run to confirm; the structure (groups,
   element counts) still matches.
-- `buildPortGrids` re-applies the brightness/contrast transform to
-  channels that already carry it (AUDIT.md F4). Preserved verbatim —
-  invisible at defaults, needs a product decision before changing.
+- `buildPortGrids` used to re-apply the brightness/contrast transform to
+  channels that already carry it (AUDIT.md F4). Fixed in `474596c` — it
+  now samples the adjusted channels directly, so Colour TSP keeps its
+  pens at non-default brightness/contrast.
 
 ## Debug hook
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PALETTES, getPenSet, nearestPen } from '../src/pens.js';
+import { PALETTES, getPenSet, nearestPen, blendPen, bayerDither } from '../src/pens.js';
 
 test('BIC palette hexes match the sampled cap colours', () => {
   const hexes = PALETTES.bic.map((p) => p.hex);
@@ -65,4 +65,67 @@ test('nearestPen with colour off always returns black (T0)', () => {
 test('getPenSet falls back to BIC for unknown names', () => {
   assert.equal(getPenSet('nope'), PALETTES.bic);
   assert.equal(getPenSet('eyeye'), PALETTES.eyeye);
+});
+
+// Flow-field blending (blendPen): a colour between two pens interleaves
+// them by dither value; a clear pen colour or a muted/grey colour never
+// flips, whatever the dither.
+test('blendPen: a solid pen colour never blends', () => {
+  const bic = getPenSet('bic');
+  for (const dt of [0, 0.25, 0.5, 0.75, 0.99]) {
+    assert.equal(blendPen(bic, 228, 46, 42, dt).t, 'T1', `red dt=${dt}`);
+    assert.equal(blendPen(bic, 8, 177, 220, dt).t, 'T3', `sky dt=${dt}`);
+  }
+});
+
+test('blendPen: grey and muted colours never blend (chroma guard)', () => {
+  const bic = getPenSet('bic');
+  for (const dt of [0, 0.5, 0.99]) {
+    assert.equal(blendPen(bic, 128, 128, 128, dt).t, 'T5', `grey dt=${dt}`);
+    assert.equal(blendPen(bic, 205, 180, 140, dt).t, 'T4', `tan wall dt=${dt}`);
+  }
+});
+
+test('blendPen: an exactly-between colour splits ~50/50 across dither values', () => {
+  const bic = getPenSet('bic');
+  // Salmon (240,140,120) sits between pink (best) and red at ratio 1.06,
+  // so p ≈ 0.44: dither 0 must pick the second pen, dither ~1 the best.
+  assert.equal(blendPen(bic, 240, 140, 120, 0).t, 'T1', 'salmon dt=0 -> red');
+  assert.equal(blendPen(bic, 240, 140, 120, 0.99).t, 'T2', 'salmon dt=0.99 -> pink');
+  let second = 0;
+  for (let k = 0; k < 16; k++) {
+    if (blendPen(bic, 240, 140, 120, (k + 0.5) / 16).t === 'T1') second++;
+  }
+  assert.ok(second >= 5 && second <= 10, `salmon second-pen count ${second}/16`);
+  // Dark blue (20,30,120) is between violet (best) and blue at ratio 1.03.
+  assert.equal(blendPen(bic, 20, 30, 120, 0).t, 'T6', 'dark blue dt=0 -> blue');
+  assert.equal(blendPen(bic, 20, 30, 120, 0.99).t, 'T7', 'dark blue dt=0.99 -> violet');
+});
+
+test('blendPen: a colour just outside the blend zone never flips', () => {
+  const bic = getPenSet('bic');
+  // Teal (ratio 1.78) and dusty rose (ratio 1.62) are clearly one pen.
+  for (const dt of [0, 0.5, 0.99]) {
+    assert.equal(blendPen(bic, 0, 160, 170, dt).t, 'T5', `teal dt=${dt}`);
+    assert.equal(blendPen(bic, 200, 130, 140, dt).t, 'T2', `dusty rose dt=${dt}`);
+  }
+});
+
+test('blendPen: dark violet can blend black with violet (low rate)', () => {
+  const bic = getPenSet('bic');
+  // Ratio 1.31, just inside the 1.35 zone: p ≈ 0.06, so only a very low
+  // dither flips — black stays dominant, a few violet strokes appear.
+  assert.equal(blendPen(bic, 60, 0, 80, 0).t, 'T7', 'dark violet dt=0 -> violet');
+  assert.equal(blendPen(bic, 60, 0, 80, 0.99).t, 'T0', 'dark violet dt=0.99 -> black');
+});
+
+test('bayerDither is deterministic, varies within a 16px cell, repeats every 16px', () => {
+  for (const [x, y] of [[0, 0], [4, 0], [0, 4], [7, 11], [100, 60]]) {
+    const v = bayerDither(x, y);
+    assert.ok(v >= 0 && v < 1, `dither ${v} in [0,1)`);
+    assert.equal(bayerDither(x, y), v, 'same position, same value');
+    assert.equal(bayerDither(x + 16, y), v, 'repeats every 16px in x');
+    assert.equal(bayerDither(x, y + 16), v, 'repeats every 16px in y');
+  }
+  assert.notEqual(bayerDither(0, 0), bayerDither(4, 0), 'varies across the cell');
 });

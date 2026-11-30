@@ -145,7 +145,54 @@ test('stripe modulation modes all produce paths', () => {
   }
 });
 
-// F4 regression: buildPortGrids must not re-apply brightness/contrast.
+// Flow-field blending, end to end. A flat salmon image (between pink and
+// red, ratio 1.06) drew all 66 strokes in pink before; now it interleaves
+// pink and red ~50/50. Solid pen colours and greys stay a single pen.
+test('flowfield blends pens for an in-between colour, not for solid colours', () => {
+  const groups = (r) => {
+    const out = {};
+    for (const m of r.svg.matchAll(/<g id="(T[0-7])"[^>]*>([\s\S]*?)<\/g>/g)) {
+      out[m[1]] = (m[2].match(/<path /g) || []).length;
+    }
+    return out;
+  };
+  const salmon = convertImage(makeImage(120, 140, () => [240, 140, 120]), { shading: 'flowfield' }, getPenSet('bic'));
+  const sg = groups(salmon);
+  assert.ok((sg.T2 || 0) >= 15 && (sg.T1 || 0) >= 15, `salmon interleaves pink/red, got ${JSON.stringify(sg)}`);
+  const red = convertImage(makeImage(120, 140, () => [228, 46, 42]), { shading: 'flowfield' }, getPenSet('bic'));
+  assert.deepEqual(groups(red), { T1: 66 }, 'solid red stays one pen');
+  const grey = convertImage(makeImage(120, 140, () => [128, 128, 128]), { shading: 'flowfield' }, getPenSet('bic'));
+  assert.equal(Object.keys(groups(grey)).length, 1, `solid grey stays one pen, got ${JSON.stringify(groups(grey))}`);
+  // A dark-blue block in a bright image (flat dark colours alone trigger
+  // night mode and draw nothing): violet/blue interleave, where before
+  // it was violet plus 3 stray sky strokes from the midpoint cell vote.
+  const block = makeImage(120, 140, (x, y) => {
+    if (x > 30 && x < 90 && y > 40 && y < 100) return [20, 30, 120];
+    return [245, 245, 245];
+  });
+  const bg = groups(convertImage(block, { shading: 'flowfield' }, getPenSet('bic')));
+  assert.ok((bg.T6 || 0) >= 4, `dark-blue block interleaves blue, got ${JSON.stringify(bg)}`);
+  assert.ok(!bg.T3, `no stray sky strokes, got ${JSON.stringify(bg)}`);
+});
+
+// The colour ramp's red/pink band interleaves after the blend: pink had
+// 27 of 367 paths before, red 59 — now both are ~44, with the same
+// total path count and ink (pen choice does not change the geometry).
+test('flowfield colour ramp interleaves at pen boundaries without more paths', () => {
+  const groups = (r) => {
+    const out = {};
+    for (const m of r.svg.matchAll(/<g id="(T[0-7])"[^>]*>([\s\S]*?)<\/g>/g)) {
+      out[m[1]] = (m[2].match(/<path /g) || []).length;
+    }
+    return out;
+  };
+  const r = convertImage(colourRamp(), { shading: 'flowfield' }, getPenSet('bic'));
+  assert.equal(r.pathCount, 367, `ramp path count unchanged, got ${r.pathCount}`);
+  assert.equal(Math.round(r.totalMm), 6017, `ramp ink unchanged, got ${Math.round(r.totalMm)}`);
+  const g = groups(r);
+  assert.ok((g.T2 || 0) >= 35, `ramp pink share grows, got ${JSON.stringify(g)}`);
+  assert.ok((g.T1 || 0) >= 35, `ramp red share stays, got ${JSON.stringify(g)}`);
+});
 // R/G/B already carry the adjustment (convert.js `adjCh`), so the colour
 // grid must sample them directly. Pre-fix, with brightness +100
 // (userContrast 1, brightOff 0.35) a flat 128 channel came back as 217,

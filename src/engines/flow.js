@@ -4,6 +4,7 @@
 
 import { traceLine } from '../image.js';
 import { pathLen, rdp, smoothFlowLine } from '../geometry.js';
+import { blendPen, bayerDither } from '../pens.js';
 
 const D45X = Math.cos(Math.PI / 4), D45Y = Math.sin(Math.PI / 4);
 
@@ -190,7 +191,27 @@ export function flowFieldPass(ctx) {
           if (dd <= rT * rT) stampStop[yy * W + xx] = lineId;
         }
     }
-    ctx.addStroke(pts, null, 0.9);
+    // Pen per stroke, blended (pens.js blendPen): the stroke's average
+    // colour along its length, in OKLab, with the second-nearest pen
+    // interleaved probabilistically where the colour sits between two
+    // pens — the Wave stripes idea, one pen per stroke so the path
+    // count cannot explode. The dither comes from the stroke's seed
+    // position (coarse 16 px Bayer cell), never the session RNG, so
+    // re-converting reproduces the same SVG. Colour off keeps the old
+    // behaviour (penAtPx -> black).
+    let forcedPen = null;
+    if (ctx.colour) {
+      let sr = 0, sg = 0, sb = 0, sn = 0;
+      const step = Math.max(1, Math.floor(pts.length / 8));
+      for (let qi = 0; qi < pts.length; qi += step) {
+        const qxi = Math.min(W - 1, Math.max(0, Math.round(pts[qi][0])));
+        const qyi = Math.min(H - 1, Math.max(0, Math.round(pts[qi][1])));
+        const qidx = qyi * W + qxi;
+        sr += ctx.R[qidx]; sg += ctx.G[qidx]; sb += ctx.B[qidx]; sn++;
+      }
+      forcedPen = blendPen(ctx.pens, sr / sn, sg / sn, sb / sn, bayerDither(sd.x, sd.y));
+    }
+    ctx.addStroke(pts, forcedPen, 0.9);
     if (++drawn >= 2600) break;
   }
 }
