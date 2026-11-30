@@ -15,7 +15,11 @@ src/
                     tone pipeline, engine dispatch, contour pass, SVG build.
   color.js          sRGB <-> linear <-> OKLab, hue helpers
   pens.js           BIC + EYEYE palettes, pen setup, nearestPen, plot order,
-                    flow-field blend pen (blendPen, Bayer dither)
+                    Bayer dither (shared with the CMYK sampler)
+  cmyk.js           Pseudo-CMYK decomposition shared by Wave stripes and
+                    Flow Field: compensation tables, channel darkness
+                    (partial GCR 0.7), hue-dependent channel pens,
+                    per-stroke channel sampling
   geometry.js       simplify / RDP / Chaikin / pathLen / thinSine /
                     orderNN / mergeStrokes
   image.js          gaussBlur, bilinear sampling, streamline tracing
@@ -27,7 +31,7 @@ src/
   constants.js      Bed size, line width, grid dims
   engines/
     flow.js         Gradient hatch, Flow squiggle, Flow field (per-stroke
-                    colour blending: blendPen in pens.js, see below)
+                    pseudo-CMYK pen sampling: cmykChannelPen, see below)
     stripes.js      Wave stripes (cmykstripes) + compensation tables
     ported.js       TSP, Colour TSP, Stipple, Spiral, Dither
     contours.js     FDoG contour tracing + de-overlap
@@ -64,16 +68,30 @@ pen-set switching, and night detection).
 
 ## Equivalence check
 
-Flow Field colour blending (2026-11-30): each flow-field stroke takes
-one pen from its average colour along the stroke (OKLab, `blendPen` in
-`pens.js`). Where the colour sits between two pens (OKLab distance
-ratio ≤ 1.35, chroma ≥ 0.08) the second pen is interleaved with a
-probability rising to 0.5 at equidistance, decided by a coarse 16 px
-Bayer dither at the stroke's seed — the Wave stripes idea, per stroke
-so the path count cannot explode, and deterministic (same image, same
-SVG). Solid pen colours, greys and muted colours never blend; colour
-off stays black-only. This intentionally changes Flow Field output for
-in-between colours; every other engine is byte-identical.
+Flow Field colour blending (2026-11-30, pseudo-CMYK): each flow-field
+stroke samples one CMYK channel pen in proportion to its channel
+darkness (cmyk.js cmykChannelPen — the Wave stripes decomposition:
+linear-light C/M/Y/K with partial GCR 0.7, the M boost, and the
+saturation scale; channel pens are hue-dependent, as in stripes). The
+draw is the coarse 16 px Bayer dither at the stroke's seed, so
+re-converting reproduces the same SVG and neighbouring strokes
+interleave in the channel proportions. Two Flow-Field-only details:
+the stripes luminance compensation is NOT applied here — it shifts
+hues enough to flip pen picks (a sky at 202 deg moves to 181 deg,
+onto turquoise) and Flow Field encodes tone in line spacing, not
+channel density; and a saturation guard scales C/M/Y by
+clamp(sat*2, 0, 1), so neutrals draw black only (without it grey
+sampled 3 sky / 3 pink / 3 lime / 7 black). Orange was all red before,
+now pink/red/black; the colour ramp's lime band splits across its
+channel pens; the grey gradient is all black. This intentionally
+changes Flow Field output; every other engine is byte-identical for
+BIC. One measured exception: EYEYE Wave stripes changes in violet and
+orange hues, because the shared C-pen pick used to let EYEYE black
+win — its cap colour (#111012) has a meaningless hue of 270 deg from
+a 1-2 unit blue tint, so C stripes in violet areas drew black. Black
+is now excluded from the C pick (as penByHue already excluded it),
+so those stripes draw violet/green instead. BIC stripes are
+byte-identical; EYEYE has no physical calibration yet.
 
 The refactor was verified by comparing the exported SVG byte-for-byte
 against the pre-refactor single-file page, across 23 scenarios (all 10

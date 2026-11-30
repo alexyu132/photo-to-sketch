@@ -145,10 +145,14 @@ test('stripe modulation modes all produce paths', () => {
   }
 });
 
-// Flow-field blending, end to end. A flat salmon image (between pink and
-// red, ratio 1.06) drew all 66 strokes in pink before; now it interleaves
-// pink and red ~50/50. Solid pen colours and greys stay a single pen.
-test('flowfield blends pens for an in-between colour, not for solid colours', () => {
+// Flow-field pseudo-CMYK blending, end to end (cmyk.js). Each stroke
+// samples one CMYK channel pen in proportion to its channel darkness,
+// so colours that have no pen of their own split across channel pens:
+// orange was all red before (66 red), now pink/red/black; salmon was
+// all pink, now pink/red/black. Neutrals draw black only (the
+// saturation guard): a grey flat was a single colour pen before, now
+// black, and the grey gradient's 289 paths are all black.
+test('flowfield pseudo-CMYK splits orange/salmon across channel pens, greys stay black', () => {
   const groups = (r) => {
     const out = {};
     for (const m of r.svg.matchAll(/<g id="(T[0-7])"[^>]*>([\s\S]*?)<\/g>/g)) {
@@ -156,29 +160,34 @@ test('flowfield blends pens for an in-between colour, not for solid colours', ()
     }
     return out;
   };
-  const salmon = convertImage(makeImage(120, 140, () => [240, 140, 120]), { shading: 'flowfield' }, getPenSet('bic'));
-  const sg = groups(salmon);
-  assert.ok((sg.T2 || 0) >= 15 && (sg.T1 || 0) >= 15, `salmon interleaves pink/red, got ${JSON.stringify(sg)}`);
-  const red = convertImage(makeImage(120, 140, () => [228, 46, 42]), { shading: 'flowfield' }, getPenSet('bic'));
-  assert.deepEqual(groups(red), { T1: 66 }, 'solid red stays one pen');
-  const grey = convertImage(makeImage(120, 140, () => [128, 128, 128]), { shading: 'flowfield' }, getPenSet('bic'));
-  assert.equal(Object.keys(groups(grey)).length, 1, `solid grey stays one pen, got ${JSON.stringify(groups(grey))}`);
+  const orange = groups(convertImage(makeImage(120, 140, () => [230, 120, 40]), { shading: 'flowfield' }, getPenSet('bic')));
+  assert.ok((orange.T2 || 0) >= 25, `orange splits pink, got ${JSON.stringify(orange)}`);
+  assert.ok((orange.T1 || 0) >= 15, `orange splits red, got ${JSON.stringify(orange)}`);
+  assert.ok((orange.T0 || 0) >= 4, `orange keeps some black, got ${JSON.stringify(orange)}`);
+  const salmon = groups(convertImage(makeImage(120, 140, () => [240, 140, 120]), { shading: 'flowfield' }, getPenSet('bic')));
+  assert.ok((salmon.T2 || 0) >= 30, `salmon splits pink, got ${JSON.stringify(salmon)}`);
+  assert.ok((salmon.T1 || 0) >= 10, `salmon splits red, got ${JSON.stringify(salmon)}`);
+  const grey = groups(convertImage(makeImage(120, 140, () => [128, 128, 128]), { shading: 'flowfield' }, getPenSet('bic')));
+  assert.deepEqual(grey, { T0: 66 }, `solid grey stays black-only, got ${JSON.stringify(grey)}`);
+  const grad = groups(convertImage(greyGradient(), { shading: 'flowfield' }, getPenSet('bic')));
+  assert.deepEqual(grad, { T0: 289 }, `grey gradient stays black-only, got ${JSON.stringify(grad)}`);
   // A dark-blue block in a bright image (flat dark colours alone trigger
-  // night mode and draw nothing): violet/blue interleave, where before
-  // it was violet plus 3 stray sky strokes from the midpoint cell vote.
+  // night mode and draw nothing): violet/blue/black interleave.
   const block = makeImage(120, 140, (x, y) => {
     if (x > 30 && x < 90 && y > 40 && y < 100) return [20, 30, 120];
     return [245, 245, 245];
   });
   const bg = groups(convertImage(block, { shading: 'flowfield' }, getPenSet('bic')));
-  assert.ok((bg.T6 || 0) >= 4, `dark-blue block interleaves blue, got ${JSON.stringify(bg)}`);
-  assert.ok(!bg.T3, `no stray sky strokes, got ${JSON.stringify(bg)}`);
+  assert.ok((bg.T7 || 0) >= 8, `dark-blue block keeps violet, got ${JSON.stringify(bg)}`);
+  assert.ok((bg.T6 || 0) >= 3, `dark-blue block keeps blue, got ${JSON.stringify(bg)}`);
+  assert.ok((bg.T0 || 0) >= 8, `dark-blue block keeps black, got ${JSON.stringify(bg)}`);
 });
 
-// The colour ramp's red/pink band interleaves after the blend: pink had
-// 27 of 367 paths before, red 59 — now both are ~44, with the same
-// total path count and ink (pen choice does not change the geometry).
-test('flowfield colour ramp interleaves at pen boundaries without more paths', () => {
+// The colour ramp's pen shares move with the CMYK sampling — lime
+// drops (127 -> 78) as its hue bands split across their channel pens,
+// violet and black grow (47 -> 70, 27 -> 72) — with the same total
+// path count and ink (pen choice does not change the geometry).
+test('flowfield colour ramp splits across channel pens without more paths', () => {
   const groups = (r) => {
     const out = {};
     for (const m of r.svg.matchAll(/<g id="(T[0-7])"[^>]*>([\s\S]*?)<\/g>/g)) {
@@ -189,10 +198,24 @@ test('flowfield colour ramp interleaves at pen boundaries without more paths', (
   const r = convertImage(colourRamp(), { shading: 'flowfield' }, getPenSet('bic'));
   assert.equal(r.pathCount, 367, `ramp path count unchanged, got ${r.pathCount}`);
   assert.equal(Math.round(r.totalMm), 6017, `ramp ink unchanged, got ${Math.round(r.totalMm)}`);
+  assert.equal(r.toolsUsed, 8, `ramp still uses all 8 pens, got ${r.toolsUsed}`);
   const g = groups(r);
-  assert.ok((g.T2 || 0) >= 35, `ramp pink share grows, got ${JSON.stringify(g)}`);
-  assert.ok((g.T1 || 0) >= 35, `ramp red share stays, got ${JSON.stringify(g)}`);
+  assert.ok((g.T4 || 0) >= 60 && (g.T4 || 0) <= 95, `ramp lime share ${JSON.stringify(g)}`);
+  assert.ok((g.T7 || 0) >= 55, `ramp violet share grows, got ${JSON.stringify(g)}`);
+  assert.ok((g.T0 || 0) >= 55, `ramp black share grows, got ${JSON.stringify(g)}`);
+  assert.ok((g.T2 || 0) >= 40, `ramp pink share, got ${JSON.stringify(g)}`);
 });
+
+// The photo-like image uses more pens under CMYK (4 -> 7 tools): its
+// sky and wall bands split across their channel pens instead of
+// banding to one pen each, with the same paths and ink.
+test('flowfield photo-like image uses more pens under pseudo-CMYK', () => {
+  const r = convertImage(photoLike(), { shading: 'flowfield' }, getPenSet('bic'));
+  assert.equal(r.pathCount, 145, `photoLike path count unchanged, got ${r.pathCount}`);
+  assert.equal(Math.round(r.totalMm), 6476, `photoLike ink unchanged, got ${Math.round(r.totalMm)}`);
+  assert.ok(r.toolsUsed >= 6, `photoLike uses >=6 pens, got ${r.toolsUsed}`);
+});
+
 // R/G/B already carry the adjustment (convert.js `adjCh`), so the colour
 // grid must sample them directly. Pre-fix, with brightness +100
 // (userContrast 1, brightOff 0.35) a flat 128 channel came back as 217,
