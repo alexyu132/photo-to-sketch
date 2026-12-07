@@ -8,28 +8,53 @@
 //     (neutrals go black; near-white is paper), so a flat colour area
 //     becomes one region with a hard boundary. No blur anywhere, so the
 //     boundary sits within ~1 px of the true edge.
-//  2. Clean up — connected components smaller than the Detail slider's
-//     minimum area are reassigned to their majority neighbour (JPEG
-//     specks and texture vanish instead of drawing as tiny loops).
-//  3. Contours — the region boundaries are traced with marching squares
-//     on the label map (pixel edges, not a smoothed field), then RDP-
-//     simplified at 0.1 mm. Corners stay corners: nothing here smooths.
+//  2. Denoise — one 3x3 majority pass over colour pixels only: a pixel
+//     that sits in no 2x2 block of its own label is part of a 1 px-wide
+//     structure, and if its colour is also far from its assigned pen
+//     (an anti-aliased blend, not a solid thin line) it is flipped to
+//     the majority label around it. This breaks the 1 px bridges that
+//     anti-aliasing and JPEG noise draw across letter counters and thin
+//     gaps — without it, a bridge draws as a diagonal line joining two
+//     parts that were never joined, and a lone wrong-pen speck on an
+//     edge splits the outline and inserts a fragment in another pen.
+//     Paper pixels are never flipped (a 1 px white gap is a real gap).
+//  3. Clean up — connected colour components smaller than the Detail
+//     slider's minimum area are reassigned to their majority neighbour.
+//     Paper components are NEVER reassigned: a paper hole is a letter
+//     counter or a real gap, and merging it at low detail erases the
+//     counter and lets the fill run straight across it. White specks
+//     inside a colour stay paper — their contour is dropped by the
+//     1 mm length filter and the gap they leave in a fill line is
+//     invisible — so the Detail slider can only remove colour specks,
+//     never create lines.
+//  4. Contours — the region boundaries are traced with marching squares
+//     on the label map (pixel edges, not a smoothed field), RDP-
+//     simplified with a 1 px floor on the eps (the pixel staircase's
+//     corners stick out ~0.7 px, so a smaller eps keeps the staircase
+//     and the curve reads rasterized), then smoothed with one
+//     corner-preserving Chaikin pass (the Flow-field smoother): gentle
+//     stretches become smooth vectors, turns sharper than ~1 rad stay
+//     hard corners, so a curve reads as a curve and a corner stays a
+//     corner. The chain follows one label pair at a time, so at a junction where three
+//     regions meet a boundary never turns onto another region's edge.
 //     A boundary shared by two colours is drawn once, in the darker pen.
-//  4. Fill — a second, separate step: slicer-style infill lines at the
+//  5. Fill — a second, separate step: slicer-style infill lines at the
 //     Infill angle, clipped to each region and inset ~0.15 mm from its
 //     outline, spaced by the region's darkness (dense in dark areas,
 //     sparse in pale ones — the Flow-field spacing curve, so a pale fill
 //     reads pale). Lines, or Grid (a second pass at +90 deg).
-//  5. Blend — where a region's mean colour is far from any pen (OKLab
+//  6. Blend — where a region's mean colour is far from any pen (OKLab
 //     distance > 0.10), its infill lines split across the pseudo-CMYK
 //     channel pens (cmykChannelPen, the Flow-field blend), so orange
 //     fills pink/red/black in proportion instead of banding to red.
 //     Colours close to a pen fill solid in that pen. The blend is
 //     decided per infill line from the colour beneath that line, not
 //     per label: two colours sharing a pen (a red circle touching an
-//     orange triangle) must not average each other away.
+//     orange triangle) must not average each other away. The Blend
+//     in-between colours checkbox turns this off: with it off, every
+//     fill line draws in the region's closest pen.
 
-import { rdp, pathLen } from '../geometry.js';
+import { rdp, pathLen, smoothFlowLine } from '../geometry.js';
 import { nearestPen, bayerDither } from '../pens.js';
 import { rgbToOklab, srgbToLin } from '../color.js';
 import { cmykChannelPen } from '../cmyk.js';
@@ -47,7 +72,7 @@ const SAT_GATE = 0.10;
 const BLEND_DIST = 0.10;
 const MIN_CONTOUR_MM = 1.0;
 
-function buildLabels(ctx) {
+export function buildLabels(ctx) {
   const { W, H, N, R, G, B, pens, colour } = ctx;
   const labels = new Int16Array(N);
   if (!colour) {
@@ -75,12 +100,69 @@ function buildLabels(ctx) {
   return labels;
 }
 
-// Reassign connected components smaller than minArea to their majority
-// neighbouring label (paper included, so pinholes inside a colour fill
-// in). Two passes: a small component's neighbour may itself be small and
-// get reassigned in the same pass. 4-connectivity, so a diagonal touch
-// does not merge two regions.
-function cleanupLabels(labels, W, H, minArea) {
+// One 3x3 majority pass over colour pixels only (colour mode; in
+// greyscale a 1 px line is the drawing, so this never runs there).
+// A colour pixel is "thin" when no 2x2 block of its own label contains
+// it: a 1 px line in any direction — axis-aligned or a 45 deg staircase
+// — has none, while a 2 px line and a real corner do. If a thin pixel's
+// colour is also far from its assigned pen (an anti-aliased blend, not
+// a solid thin line) it is flipped to the majority label around it
+// (paper included), so the bridge breaks instead of tracing as a
+// diagonal across a counter. A solid 1 px line stays: its colour is
+// close to its pen, so the Detail slider — not this pass — decides its
+// fate. Paper pixels are never flipped: a 1 px white gap between
+// strokes is a real gap. Flips are collected first and applied after
+// the scan, so the pass sees the original map.
+const DENOISE_DIST = 0.10;
+export function denoiseLabels(ctx, labels) {
+  const { W, H, R, G, B, pens } = ctx;
+  const flip = new Int16Array(W * H).fill(-2); // -2 = keep
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    const lab = labels[i];
+    if (lab < 0) continue;
+    let thick = false;
+    for (let by = -1; by <= 0 && !thick; by++) for (let bx = -1; bx <= 0 && !thick; bx++) {
+      let all = true;
+      for (let dy = 0; dy < 2 && all; dy++) for (let dx = 0; dx < 2 && all; dx++) {
+        const nx = x + bx + dx, ny = y + by + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H || labels[ny * W + nx] !== lab) all = false;
+      }
+      if (all) thick = true;
+    }
+    if (thick) continue;
+    const votes = new Map();
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const nl = labels[ny * W + nx];
+      if (nl === lab) continue;
+      // Only the surrounding labels vote: a 1 px line votes for
+      // itself, so counting its own pixels would keep every bridge.
+      votes.set(nl, (votes.get(nl) || 0) + 1);
+    }
+    const penLab = pens[lab].lab;
+    const pl = rgbToOklab(R[i], G[i], B[i]);
+    const d = Math.hypot(pl[0] - penLab[0], pl[1] - penLab[1], pl[2] - penLab[2]);
+    if (d <= DENOISE_DIST) continue;
+    let best = lab, bestN = -1;
+    votes.forEach(function (n, l) { if (n > bestN) { bestN = n; best = l; } });
+    if (best !== lab) flip[i] = best;
+  }
+  for (let i = 0; i < W * H; i++) if (flip[i] !== -2) labels[i] = flip[i];
+}
+
+// Reassign connected colour components smaller than minArea to their
+// majority neighbouring label. Two passes: a small component's neighbour
+// may itself be small and get reassigned in the same pass.
+// 4-connectivity, so a diagonal touch does not merge two regions.
+// Paper components are never reassigned: a paper hole is a letter
+// counter or a real gap, and merging it at low detail erases the
+// counter and lets the fill run straight across it. White specks inside
+// a colour stay paper — their contour is dropped by the 1 mm length
+// filter and the gap they leave in a fill line is invisible.
+export function cleanupLabels(labels, W, H, minArea) {
   const N = W * H;
   const seen = new Uint8Array(N);
   const stack = [];
@@ -102,7 +184,7 @@ function cleanupLabels(labels, W, H, minArea) {
         if (cy > 0 && !seen[cur - W] && labels[cur - W] === lab) { seen[cur - W] = 1; stack.push(cur - W); }
         if (cy < H - 1 && !seen[cur + W] && labels[cur + W] === lab) { seen[cur + W] = 1; stack.push(cur + W); }
       }
-      if (comp.length >= minArea) continue;
+      if (lab < 0 || comp.length >= minArea) continue;
       const votes = new Map();
       for (let k = 0; k < comp.length; k++) {
         const px = comp[k], pxX = px % W, pxY = (px / W) | 0;
@@ -132,6 +214,13 @@ function cleanupLabels(labels, W, H, minArea) {
 // edge ends as an open polyline at the edge instead of drawing a frame
 // around the bed.
 export function traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps) {
+  // The boundary follows pixel edges, so it is a 1 px staircase: its
+  // corners stick out ~0.7 px from the true edge, and RDP with an eps
+  // below that keeps the staircase (the "rasterized" look). Floor the
+  // eps at 1 px so the staircase collapses and the curve comes out as
+  // a smooth vector; sharp corners still survive (a real corner's
+  // deviation from any chord is far larger than 1 px).
+  const eps = Math.max(rdpEps, 1.0);
   const VW = W + 1;
   const segs = []; // { a, b, l1, l2 } — vertex ids and the labels each side
   function penForPair(l1, l2) {
@@ -171,22 +260,34 @@ export function traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps) {
     const pts = [[vx(s0.a), vy(s0.a)], [vx(s0.b), vy(s0.b)]];
     const segPens = [penForPair(s0.l1, s0.l2)];
     let cur = s0.b, prev = s0.a;
+    let inL1 = s0.l1, inL2 = s0.l2;
     const start = s0.a;
     let closed = false;
     // Greedy chain: at each vertex take the unused segment that
-    // continues straightest, so a junction (three regions meeting)
-    // keeps each boundary on its own line instead of turning onto
-    // another region's edge.
+    // continues straightest — but only among segments separating the
+    // SAME pair of labels as the one we arrived on. A boundary is the
+    // edge between two specific regions; at a junction where three
+    // regions meet, turning onto another pair's edge would join two
+    // parts of the drawing that were never joined. Only if no
+    // same-pair segment is unused (a degenerate vertex) fall back to
+    // the straightest segment of any pair.
     for (let guard = 0; guard <= segs.length; guard++) {
       const inDx = vx(cur) - vx(prev), inDy = vy(cur) - vy(prev);
-      let best = -1, bestDot = -Infinity;
       const cands = adj.get(cur) || [];
-      for (let ci = 0; ci < cands.length; ci++) {
-        if (used[cands[ci]]) continue;
-        const c = segs[cands[ci]];
-        const nxt = c.a === cur ? c.b : c.a;
-        const dot = (vx(nxt) - vx(cur)) * inDx + (vy(nxt) - vy(cur)) * inDy;
-        if (dot > bestDot) { bestDot = dot; best = cands[ci]; }
+      let best = -1;
+      for (let pass = 0; pass < 2 && best < 0; pass++) {
+        let bestDot = -Infinity;
+        for (let ci = 0; ci < cands.length; ci++) {
+          if (used[cands[ci]]) continue;
+          const c = segs[cands[ci]];
+          if (pass === 0) {
+            const samePair = (c.l1 === inL1 && c.l2 === inL2) || (c.l1 === inL2 && c.l2 === inL1);
+            if (!samePair) continue;
+          }
+          const nxt = c.a === cur ? c.b : c.a;
+          const dot = (vx(nxt) - vx(cur)) * inDx + (vy(nxt) - vy(cur)) * inDy;
+          if (dot > bestDot) { bestDot = dot; best = cands[ci]; }
+        }
       }
       if (best < 0) break;
       used[best] = 1;
@@ -194,6 +295,7 @@ export function traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps) {
       const nxt = bs.a === cur ? bs.b : bs.a;
       pts.push([vx(nxt), vy(nxt)]);
       segPens.push(penForPair(bs.l1, bs.l2));
+      inL1 = bs.l1; inL2 = bs.l2;
       prev = cur; cur = nxt;
       if (cur === start) { closed = true; break; }
     }
@@ -216,11 +318,38 @@ export function traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps) {
             + (runPts[i][1] - runPts[0][1]) * (runPts[i][1] - runPts[0][1]);
           if (d > kd) { kd = d; k = i; }
         }
-        simp = rdp(runPts.slice(0, k + 1), rdpEps).concat(rdp(runPts.slice(k), rdpEps).slice(1));
+        simp = rdp(runPts.slice(0, k + 1), eps).concat(rdp(runPts.slice(k), eps).slice(1));
       } else {
-        simp = rdp(runPts, rdpEps);
+        simp = rdp(runPts, eps);
       }
-      if (simp.length >= 2 && pathLen(simp) >= minLenPx) out.push({ pts: simp, pen: pen });
+      // Smooth vectors, not staircase: one corner-preserving Chaikin
+      // pass turns the pixel-edge staircase into a smooth curve while
+      // keeping turns sharper than ~1 rad as hard corners. A closed
+      // loop is rotated first so its seam sits at its sharpest turn (a
+      // real corner), otherwise the seam keeps a kink.
+      let sm = simp;
+      if (simp.length >= 3) {
+        if (isWholeLoop) {
+          const n = simp.length - 1; // last point duplicates the first
+          let k = 0, ka = -1;
+          for (let i = 0; i < n; i++) {
+            const a = simp[(i - 1 + n) % n], b = simp[i], c = simp[(i + 1) % n];
+            const v1x = b[0] - a[0], v1y = b[1] - a[1], v2x = c[0] - b[0], v2y = c[1] - b[1];
+            const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
+            let ang = 0;
+            if (m1 > 1e-6 && m2 > 1e-6) {
+              let cs = (v1x * v2x + v1y * v2y) / (m1 * m2);
+              if (cs > 1) cs = 1;
+              if (cs < -1) cs = -1;
+              ang = Math.acos(cs);
+            }
+            if (ang > ka) { ka = ang; k = i; }
+          }
+          if (k > 0) sm = simp.slice(k).concat(simp.slice(1, k + 1));
+        }
+        sm = smoothFlowLine(sm);
+      }
+      if (sm.length >= 2 && pathLen(sm) >= minLenPx) out.push({ pts: sm, pen: pen });
     }
     for (let i = 1; i < segPens.length; i++) {
       if (segPens[i] !== segPens[i - 1]) { flushRun(i); runStart = i; }
@@ -291,6 +420,9 @@ export function contourFillPass(ctx) {
   const { W, H, N, mmPx, rdpEps, pens } = ctx;
   const s = ctx.s;
   const labels = buildLabels(ctx);
+  // Break 1 px anti-aliased bridges before tracing (colour mode only;
+  // in greyscale a 1 px line is the drawing).
+  if (ctx.colour) denoiseLabels(ctx, labels);
   // Detail sets the smallest kept feature: detail 0 drops anything
   // under ~300 px (~8 mm^2), detail 1 keeps anything over ~4 px.
   const detail = ctx.detail; // 0..1

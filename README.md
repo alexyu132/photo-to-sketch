@@ -72,12 +72,22 @@ covers the Contour + fill mode specifically: a square traces to exactly
 4 corners + close, fill stays inside the outline, near-pen colours fill
 solid while orange blends pink/red/black, the blend is decided per
 infill line (not per label), neutrals fill black only, specks are
-dropped, and Grid inks ~2x Lines.
+dropped, Grid inks ~2x Lines, a pale 1 px bridge across a counter is
+denoised away while a solid thin line is kept, a small counter survives
+detail 0, a traced circle is a smooth vector (no staircase turns), and
+two touching squares share one edge drawn once in the darker pen.
 
 Contour + fill replaced Gradient hatch on 2026-12-06 (see
 `src/engines/contourfill.js` for the design: posterize to nearest pen,
 marching-squares contours at pixel edges, slicer-style infill, per-line
-pseudo-CMYK blend). The equivalence harness below predates the swap, so
+pseudo-CMYK blend). Fixed 2026-12-06 after a PCBWay-logo report: a 1 px
+anti-aliased bridge across a counter drew as a diagonal joining parts
+that were never joined (now a denoise pass breaks pale 1 px bridges,
+paper counters are never merged by the Detail cleanup, and the chain
+follows one label pair at a time), and contours read rasterized because
+the pixel staircase's corners stick out ~0.7 px (now the RDP eps is
+floored at 1 px and a corner-preserving Chaikin pass smooths the rest).
+The equivalence harness below predates the swap, so
 its Gradient hatch scenarios no longer apply; every other engine is
 unchanged by the swap.
 

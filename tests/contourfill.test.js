@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { convertImage } from '../src/convert.js';
-import { traceLabelBoundaries } from '../src/engines/contourfill.js';
+import { traceLabelBoundaries, denoiseLabels, cleanupLabels } from '../src/engines/contourfill.js';
 import { getPenSet } from '../src/pens.js';
 import { makeImage } from './helpers.js';
 
@@ -152,4 +152,118 @@ test('contourfill is deterministic', () => {
   const a = convertImage(img, { shading: 'contourfill' }, BIC);
   const b = convertImage(img, { shading: 'contourfill' }, BIC);
   assert.equal(a.svg, b.svg);
+});
+
+// A green ring (donut) with a 1 px staircase bridge across its hole,
+// built from a label map so the bridge's colour is controlled exactly.
+// The bridge is 4-connected, so cleanup alone cannot remove it.
+function donutWithBridge(bridgeRgb) {
+  const W = 60, H = 60, N = W * H;
+  const labels = new Int16Array(N).fill(-1);
+  const R = new Uint8Array(N).fill(255), G = new Uint8Array(N).fill(255), B = new Uint8Array(N).fill(255);
+  for (let y = 10; y < 50; y++) for (let x = 10; x < 50; x++) {
+    if (x >= 20 && x < 40 && y >= 20 && y < 40) continue; // the hole
+    labels[y * W + x] = 4; R[y * W + x] = 141; G[y * W + x] = 198; B[y * W + x] = 63;
+  }
+  let x = 20, y = 20;
+  while (x < 39 && y < 39) {
+    const i = y * W + x;
+    labels[i] = 4; R[i] = bridgeRgb[0]; G[i] = bridgeRgb[1]; B[i] = bridgeRgb[2];
+    if ((x + y) % 2 === 0) x++; else y++;
+  }
+  return { W, H, R, G, B, pens: BIC, labels };
+}
+
+function crossesHole(out) {
+  return out.some((c) => c.pts.some((p) => p[0] > 22 && p[0] < 38 && p[1] > 22 && p[1] < 38));
+}
+
+test('contourfill denoise breaks a pale bridge across a counter, keeps a solid line', () => {
+  // A pale bridge is anti-aliased fringe: its colour is far from its
+  // pen, so denoise flips it to paper and no path crosses the hole.
+  // (The PCBWay logo drew exactly this: a diagonal across the counters
+  // of P, B and a, joining parts that were never joined.)
+  const pale = donutWithBridge([200, 230, 180]);
+  denoiseLabels(pale, pale.labels);
+  cleanupLabels(pale.labels, pale.W, pale.H, 65);
+  const outPale = traceLabelBoundaries(pale.labels, pale.W, pale.H, BIC, 0.16, 0.625);
+  assert.equal(crossesHole(outPale), false, 'pale bridge must not draw across the counter');
+  // A solid bridge is a real 1 px line in the source: its colour is
+  // close to its pen, so denoise keeps it and it still traces.
+  const solid = donutWithBridge([141, 198, 63]);
+  denoiseLabels(solid, solid.labels);
+  cleanupLabels(solid.labels, solid.W, solid.H, 65);
+  const outSolid = traceLabelBoundaries(solid.labels, solid.W, solid.H, BIC, 0.16, 0.625);
+  assert.equal(crossesHole(outSolid), true, 'a solid thin line is real and must be kept');
+});
+
+test('contourfill detail 0 keeps a small letter counter open', () => {
+  // Green ring with a 10x20 px hole (a letter counter, 200 px). At
+  // detail 0 the old cleanup merged paper holes under ~300 px and the
+  // fill ran straight across them; now paper is never merged, so no
+  // path may pass through the hole's interior (bed mm: x 56..62,
+  // y 63..77 is strictly inside the hole).
+  const img = makeImage(120, 140, (x, y) => {
+    const inRing = x >= 40 && x < 80 && y >= 50 && y < 90;
+    const inHole = x >= 55 && x < 65 && y >= 60 && y < 80;
+    return (inRing && !inHole) ? [141, 198, 63] : [255, 255, 255];
+  });
+  const r = convertImage(img, { shading: 'contourfill', detail: 0 }, BIC);
+  for (const [x, y] of allCoords(r.svg)) {
+    assert.ok(!(x > 56 && x < 62 && y > 63 && y < 77),
+      `path crosses the counter at (${x}, ${y})`);
+  }
+  // And the counter still has its own outline.
+  assert.ok(r.pathCount > 1, `counter outline + fill, got ${r.pathCount}`);
+});
+
+test('unit: a traced circle is a smooth vector, not a staircase', () => {
+  const W = 100, H = 100;
+  const labels = new Int16Array(W * H).fill(-1);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (Math.hypot(x - 50, y - 50) < 30) labels[y * W + x] = 0;
+  }
+  const out = traceLabelBoundaries(labels, W, H, BIC, 0.5, 0.6);
+  assert.equal(out.length, 1, 'one loop');
+  const pts = out[0].pts;
+  // No sharp turns: a pixel staircase turns 90 deg at every step, a
+  // smooth curve turns gradually and totals one full turn.
+  let maxTurn = 0, sumTurn = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const v1x = b[0] - a[0], v1y = b[1] - a[1], v2x = c[0] - b[0], v2y = c[1] - b[1];
+    const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
+    if (m1 < 1e-9 || m2 < 1e-9) continue;
+    let cs = (v1x * v2x + v1y * v2y) / (m1 * m2);
+    if (cs > 1) cs = 1;
+    if (cs < -1) cs = -1;
+    const ang = Math.acos(cs);
+    maxTurn = Math.max(maxTurn, ang);
+    sumTurn += ang;
+  }
+  assert.ok(maxTurn < 0.6, `max turn ${maxTurn.toFixed(2)} rad`);
+  assert.ok(Math.abs(sumTurn - 2 * Math.PI) < 1.0, `total turn ${sumTurn.toFixed(2)} rad`);
+  // And the smoothing must not shrink the shape.
+  for (const p of pts) {
+    const dev = Math.abs(Math.hypot(p[0] - 50, p[1] - 50) - 30);
+    assert.ok(dev < 2, `radial dev ${dev.toFixed(2)} px`);
+  }
+});
+
+test('unit: touching squares share one edge, drawn once in the darker pen', () => {
+  // Lime square x5..15, y5..20 touching a red square x15..25,
+  // y10..20: they share the edge x=15, y10..20. At the two junction
+  // vertices each boundary must stay on its own label pair instead of
+  // turning onto the other region's edge.
+  const W = 40, H = 40;
+  const labels = new Int16Array(W * H).fill(-1);
+  for (let y = 5; y < 20; y++) for (let x = 5; x < 15; x++) labels[y * W + x] = 4;
+  for (let y = 10; y < 20; y++) for (let x = 15; x < 25; x++) labels[y * W + x] = 1;
+  const out = traceLabelBoundaries(labels, W, H, BIC, 0.5, 0.6);
+  assert.equal(out.length, 4, `two lime runs + shared edge + red outer, got ${out.length}`);
+  const shared = out.filter((c) => c.pts.length === 2
+    && ((c.pts[0][0] === 15 && c.pts[0][1] === 10 && c.pts[1][0] === 15 && c.pts[1][1] === 20)
+      || (c.pts[0][0] === 15 && c.pts[0][1] === 20 && c.pts[1][0] === 15 && c.pts[1][1] === 10)));
+  assert.equal(shared.length, 1, 'shared edge drawn exactly once');
+  assert.equal(shared[0].pen, BIC[1], 'shared edge in the darker pen (red)');
 });
