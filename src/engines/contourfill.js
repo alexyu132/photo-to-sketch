@@ -19,7 +19,11 @@
 //     edge splits the outline and inserts a fragment in another pen.
 //     Paper pixels are never flipped (a 1 px white gap is a real gap).
 //  3. Clean up — connected colour components smaller than the Detail
-//     slider's minimum area are reassigned to their majority neighbour.
+//     slider's minimum area are reassigned to their majority neighbour,
+//     except long thin ones (see cleanupLabels): a diagonal line is
+//     one 8-connected component, and a component 20 px long in either
+//     direction is kept however small its area is, so Detail never
+//     erases a real thin line.
 //     Paper components are NEVER reassigned: a paper hole is a letter
 //     counter or a real gap, and merging it at low detail erases the
 //     counter and lets the fill run straight across it. White specks
@@ -142,12 +146,24 @@ export function denoiseLabels(ctx, labels) {
 // Reassign connected colour components smaller than minArea to their
 // majority neighbouring label. Two passes: a small component's neighbour
 // may itself be small and get reassigned in the same pass.
-// 4-connectivity, so a diagonal touch does not merge two regions.
+// 8-connectivity: a thin diagonal line touches itself only at corners,
+// so with 4-connectivity it shatters into short runs and low detail
+// erases the whole line. A diagonal touch also merges two regions that
+// only meet at a corner — harmless here, since a speck touching a
+// region diagonally is visually attached to it anyway, and bridges
+// across counters are already broken by the denoise pass before this.
+// A component is also kept when it is long (bounding box >= 20 px in
+// either direction, ~3 mm on the bed): a long thin line is a real
+// feature, not a speck, however small its area is. Voting counts all
+// 8 neighbours, so a small fragment sitting in a 1 px gap between two
+// runs of the same line votes for its own label and survives instead
+// of being erased and cutting the line.
 // Paper components are never reassigned: a paper hole is a letter
 // counter or a real gap, and merging it at low detail erases the
 // counter and lets the fill run straight across it. White specks inside
 // a colour stay paper — their contour is dropped by the 1 mm length
 // filter and the gap they leave in a fill line is invisible.
+const LONG_KEEP_PX = 20;
 export function cleanupLabels(labels, W, H, minArea) {
   const N = W * H;
   const seen = new Uint8Array(N);
@@ -161,27 +177,33 @@ export function cleanupLabels(labels, W, H, minArea) {
       stack.push(start);
       seen[start] = 1;
       const comp = [];
+      let minX = W, maxX = -1, minY = H, maxY = -1;
       while (stack.length) {
         const cur = stack.pop();
         comp.push(cur);
         const cx = cur % W, cy = (cur / W) | 0;
-        if (cx > 0 && !seen[cur - 1] && labels[cur - 1] === lab) { seen[cur - 1] = 1; stack.push(cur - 1); }
-        if (cx < W - 1 && !seen[cur + 1] && labels[cur + 1] === lab) { seen[cur + 1] = 1; stack.push(cur + 1); }
-        if (cy > 0 && !seen[cur - W] && labels[cur - W] === lab) { seen[cur - W] = 1; stack.push(cur - W); }
-        if (cy < H - 1 && !seen[cur + W] && labels[cur + W] === lab) { seen[cur + W] = 1; stack.push(cur + W); }
+        if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const ni = ny * W + nx;
+          if (!seen[ni] && labels[ni] === lab) { seen[ni] = 1; stack.push(ni); }
+        }
       }
-      if (lab < 0 || comp.length >= minArea) continue;
+      const longEnough = Math.max(maxX - minX + 1, maxY - minY + 1) >= LONG_KEEP_PX;
+      if (lab < 0 || comp.length >= minArea || longEnough) continue;
       const votes = new Map();
       for (let k = 0; k < comp.length; k++) {
         const px = comp[k], pxX = px % W, pxY = (px / W) | 0;
-        const nb = [];
-        if (pxX > 0) nb.push(labels[px - 1]);
-        if (pxX < W - 1) nb.push(labels[px + 1]);
-        if (pxY > 0) nb.push(labels[px - W]);
-        if (pxY < H - 1) nb.push(labels[px + W]);
-        for (let n = 0; n < nb.length; n++) {
-          if (nb[n] === lab) continue;
-          votes.set(nb[n], (votes.get(nb[n]) || 0) + 1);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = pxX + dx, ny = pxY + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const nb = labels[ny * W + nx];
+          if (nb === lab) continue;
+          votes.set(nb, (votes.get(nb) || 0) + 1);
         }
       }
       let best = lab, bestN = 0;

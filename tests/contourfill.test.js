@@ -192,6 +192,23 @@ test('contourfill denoise breaks a pale bridge across a counter, keeps a solid l
   assert.equal(crossesHole(outSolid), true, 'a solid thin line is real and must be kept');
 });
 
+test('contourfill detail 0 keeps a long thin diagonal line', () => {
+  // A 1 px shallow diagonal (a logo underline): under 4-connectivity
+  // it shatters into ~12 px runs, each under detail 0's ~300 px
+  // minimum, so the whole line vanished at low detail. Cleanup now
+  // joins diagonally-touching runs and keeps long components, so the
+  // line survives at any detail. Bed x for img x 10..110 is ~14..104.
+  const img = makeImage(120, 140, (x, y) => {
+    const ly = 100 - Math.round((x - 10) * 8 / 100);
+    return (x >= 10 && x <= 110 && y === ly) ? [220, 40, 35] : [255, 255, 255];
+  });
+  const r = convertImage(img, { shading: 'contourfill', detail: 0, cfFill: false }, BIC);
+  assert.deepEqual(Object.keys(groups(r)), ['T1'], `line only, got ${JSON.stringify(groups(r))}`);
+  const xs = allCoords(r.svg).map((p) => p[0]);
+  assert.ok(Math.min(...xs) < 20, `line reaches its left end, min x ${Math.min(...xs)}`);
+  assert.ok(Math.max(...xs) > 95, `line reaches its right end, max x ${Math.max(...xs)}`);
+});
+
 test('contourfill detail 0 keeps a small letter counter open', () => {
   // Green ring with a 10x20 px hole (a letter counter, 200 px). At
   // detail 0 the old cleanup merged paper holes under ~300 px and the

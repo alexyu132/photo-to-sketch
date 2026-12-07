@@ -73,9 +73,9 @@ covers the Contour + fill mode specifically: a square traces to exactly
 solid and in-between colours band to their closest pen, neutrals fill
 black only, specks are dropped, Grid inks ~2x Lines, a pale 1 px bridge
 across a counter is denoised away while a solid thin line is kept, a
-small counter survives detail 0, a traced circle is a smooth vector
-(no staircase turns), and two touching squares share one edge drawn
-once in the darker pen.
+small counter survives detail 0, a long thin diagonal line survives
+detail 0, a traced circle is a smooth vector (no staircase turns), and
+two touching squares share one edge drawn once in the darker pen.
 
 Contour + fill replaced Gradient hatch on 2026-12-06 (see
 `src/engines/contourfill.js` for the design: posterize to nearest pen,
@@ -89,6 +89,9 @@ paper counters are never merged by the Detail cleanup, and the chain
 follows one label pair at a time), and contours read rasterized because
 the pixel staircase's corners stick out ~0.7 px (now the RDP eps is
 floored at 1 px and a corner-preserving Chaikin pass smooths the rest).
+Fixed 2026-12-07 after the same logo's underline vanished at low
+Detail: cleanup is 8-connected and keeps any component 20 px long in
+either direction, so a long thin line survives at any Detail.
 The equivalence harness below predates the swap, so
 its Gradient hatch scenarios no longer apply; every other engine is
 unchanged by the swap.
