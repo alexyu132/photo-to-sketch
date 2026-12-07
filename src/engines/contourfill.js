@@ -42,34 +42,20 @@
 //     Infill angle, clipped to each region and inset ~0.15 mm from its
 //     outline, spaced by the region's darkness (dense in dark areas,
 //     sparse in pale ones — the Flow-field spacing curve, so a pale fill
-//     reads pale). Lines, or Grid (a second pass at +90 deg).
-//  6. Blend — where a region's mean colour is far from any pen (OKLab
-//     distance > 0.10), its infill lines split across the pseudo-CMYK
-//     channel pens (cmykChannelPen, the Flow-field blend), so orange
-//     fills pink/red/black in proportion instead of banding to red.
-//     Colours close to a pen fill solid in that pen. The blend is
-//     decided per infill line from the colour beneath that line, not
-//     per label: two colours sharing a pen (a red circle touching an
-//     orange triangle) must not average each other away. The Blend
-//     in-between colours checkbox turns this off: with it off, every
-//     fill line draws in the region's closest pen.
+//     reads pale). Lines, or Grid (a second pass at +90 deg). Every
+//     fill line draws in the region's closest pen: the per-line CMYK
+//     blend used to live here, but it was removed 2026-12-07 at the
+//     user's direction — it doesn't work well for this type of infill.
 
 import { rdp, pathLen, smoothFlowLine } from '../geometry.js';
-import { nearestPen, bayerDither } from '../pens.js';
+import { nearestPen } from '../pens.js';
 import { rgbToOklab, srgbToLin } from '../color.js';
-import { cmykChannelPen } from '../cmyk.js';
 
 // Below this HSV saturation a pixel can only be black (neutrals). The
 // gate is low on purpose — the 2026-11-27 stripes revert showed a 0.25
 // gate sends pale blues to black; without any gate a mid grey's nearest
 // pen is turquoise and a light grey's is sky.
 const SAT_GATE = 0.10;
-// OKLab distance from a region's mean colour to its pen: closer draws
-// solid in that pen, farther blends across the CMYK channel pens.
-// Measured 2026-12-06: near-pen colours sit at 0.00-0.08 (red circle
-// 0.019, teal 0.061, green 0.076, violet 0.084), between-pen colours at
-// 0.13+ (orange 0.130, dark blue 0.139, salmon 0.161).
-const BLEND_DIST = 0.10;
 const MIN_CONTOUR_MM = 1.0;
 
 export function buildLabels(ctx) {
@@ -361,18 +347,15 @@ export function traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps) {
 
 // Slicer-style infill for one label: straight lines at `angleDeg`,
 // spaced `spacingPx` apart, each run clipped to the label's pixels and
-// inset from the outline so it never pokes outside the region. The pen
-// for each run is decided from the colour beneath that run: close to
-// the label pen it draws solid, far from any pen it blends across the
-// CMYK channel pens (when `blend` is on).
-function infillLabel(ctx, labels, labelIdx, spacingPx, angleDeg, blend) {
+// inset from the outline so it never pokes outside the region. Every
+// run draws in the label's pen.
+function infillLabel(ctx, labels, labelIdx, spacingPx, angleDeg) {
   const { W, H, pens } = ctx;
   const th = angleDeg * Math.PI / 180;
   const dx = Math.cos(th), dy = Math.sin(th), px = -dy, py = dx;
   const diag = Math.hypot(W, H);
   const inset = Math.max(1, Math.round(0.15 / ctx.mmPx)); // px: keep fill off the outline
   const pen0 = pens[labelIdx];
-  const pen0Lab = pen0.lab;
   for (let o = -diag; o < diag; o += spacingPx) {
     let run = null;
     for (let s2 = -diag; s2 < diag; s2 += 1) {
@@ -391,28 +374,7 @@ function infillLabel(ctx, labels, labelIdx, spacingPx, angleDeg, blend) {
     if (run.length <= inset * 2 + 2) return;
     const pts = run.slice(inset, run.length - inset);
     if (pathLen(pts) < 3) return;
-    let pen = pen0;
-    if (blend && pen0Lab) {
-      // Mean colour along this run (sampled sparsely): a run through
-      // the orange half of a red/orange shape blends, a run through
-      // the red half stays solid.
-      let sr = 0, sg = 0, sb = 0, sn = 0;
-      const step = Math.max(1, Math.floor(pts.length / 12));
-      for (let q = 0; q < pts.length; q += step) {
-        const qxi = Math.min(W - 1, Math.max(0, Math.round(pts[q][0])));
-        const qyi = Math.min(H - 1, Math.max(0, Math.round(pts[q][1])));
-        const qi = qyi * W + qxi;
-        sr += ctx.R[qi]; sg += ctx.G[qi]; sb += ctx.B[qi]; sn++;
-      }
-      const mr = sr / sn, mg = sg / sn, mb = sb / sn;
-      const lab = rgbToOklab(mr, mg, mb);
-      const d = Math.hypot(lab[0] - pen0Lab[0], lab[1] - pen0Lab[1], lab[2] - pen0Lab[2]);
-      if (d > BLEND_DIST) {
-        const mid = pts[Math.floor(pts.length / 2)];
-        pen = cmykChannelPen(mr, mg, mb, pens, bayerDither(mid[0], mid[1]));
-      }
-    }
-    ctx.addStroke(pts, pen, 3);
+    ctx.addStroke(pts, pen0, 3);
   }
 }
 
@@ -438,7 +400,7 @@ export function contourFillPass(ctx) {
   if (!s.cfFill) return;
 
   // Per-label stats: mean colour sets the infill spacing (darkness
-  // coverage); the blend decision is per infill line, in infillLabel.
+  // coverage).
   const stats = pens.map(function () { return { n: 0, sr: 0, sg: 0, sb: 0 }; });
   for (let i = 0; i < N; i++) {
     const l = labels[i];
@@ -461,7 +423,7 @@ export function contourFillPass(ctx) {
     if (spacingMm > 5) spacingMm = 5;
     const spacingPx = spacingMm / mmPx;
     for (let a = 0; a < angles.length; a++) {
-      infillLabel(ctx, labels, li, spacingPx, angles[a], ctx.colour && s.cfBlend);
+      infillLabel(ctx, labels, li, spacingPx, angles[a]);
     }
   }
 }

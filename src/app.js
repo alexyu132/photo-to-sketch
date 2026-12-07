@@ -232,7 +232,7 @@ function readSettings() {
     flowSpacing: num("flowSpacing"), smooth: num("smooth"), adaptiveSmooth: chk("adaptiveSmooth"),
     strokeLen: num("strokeLen"),
     cfSpacing: num("cfSpacing"), cfPattern: $("cfPattern").value, cfAngle: num("cfAngle"),
-    cfFill: chk("cfFill"), cfBlend: chk("cfBlend"),
+    cfFill: chk("cfFill"),
     stripeSpacing: num("stripeSpacing"), stripeAmp: num("stripeAmp"), stripeLen: num("stripeLen"),
     stripeMod: $("stripeMod").value, stripeGaps: chk("stripeGaps"), stripeMono: chk("stripeMono"),
     tspPoints: num("tspPoints"), tspGamma: num("tspGamma"), tspEdge: num("tspEdge"),
@@ -250,7 +250,7 @@ function readSettings() {
 /* ============ Convert (automatic: on upload and on any control change) ============ */
 ["shadingSeg"].forEach(function (id) { $(id).addEventListener("click", function () { if (state.img && !state.busy) setTimeout(convert, 30); }); });
 ["density", "detail", "dramatic", "densityCap", "brightness", "contrast", "saturation", "flowSpacing", "smooth", "strokeLen", "cfSpacing", "cfAngle", "cfPattern", "stripeSpacing", "stripeAmp", "stripeLen", "stripeMod", "stripeGaps", "stripeMono", "tspPoints", "tspGamma", "tspEdge", "tspRelax", "tspSmooth", "colPoints", "colPaper", "colSat", "stipRelax", "stipPoints", "stipGamma", "stipR", "spirPitch", "spirMod", "spirPaper", "dithCell", "dithDot"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
-["fillWhite", "colour", "stipVary", "colSmooth", "adaptiveSmooth", "cfFill", "cfBlend"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
+["fillWhite", "colour", "stipVary", "colSmooth", "adaptiveSmooth", "cfFill"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
 $("penSet").addEventListener("change", function () { setPenSet($("penSet").value); if (state.img && !state.busy) convert(); });
 
 function convert() {

@@ -86,13 +86,13 @@ test('contourfill red square fills solid red (near-pen colour, no blend)', () =>
   assert.ok(r.pathCount > 1, 'outline + fill');
 });
 
-test('contourfill orange splits across pens with blend, stays red without', () => {
-  const blended = convertImage(colourSquare([230, 120, 40]), { shading: 'contourfill' }, BIC);
-  const g = groups(blended);
-  assert.ok((g.T1 || 0) > 0, `orange keeps red, got ${JSON.stringify(g)}`);
-  assert.ok((g.T2 || 0) > 0, `orange blends pink, got ${JSON.stringify(g)}`);
-  const solid = convertImage(colourSquare([230, 120, 40]), { shading: 'contourfill', cfBlend: false }, BIC);
-  assert.deepEqual(groups(solid), { T1: solid.pathCount }, `blend off: red only, got ${JSON.stringify(groups(solid))}`);
+test('contourfill orange fills closest pen only (no blend)', () => {
+  // In-between colours band to their nearest pen: orange is closest to
+  // red, so the whole square fills red. (The per-line CMYK blend used
+  // to split it pink/red/black; removed 2026-12-07 — it doesn't work
+  // well for this type of infill.)
+  const r = convertImage(colourSquare([230, 120, 40]), { shading: 'contourfill' }, BIC);
+  assert.deepEqual(groups(r), { T1: r.pathCount }, `orange is red only, got ${JSON.stringify(groups(r))}`);
 });
 
 test('contourfill grey fills black only (neutral saturation gate)', () => {
@@ -111,21 +111,16 @@ test('contourfill drops a 2x2 speck at default detail', () => {
   assert.deepEqual(Object.keys(groups(r)), ['T0']);
 });
 
-test('contourfill blends per infill line, not per label', () => {
+test('contourfill touching colours sharing a pen fill in that pen', () => {
   // Red and orange share the red pen and touch, so they are one label
-  // and one component — but the orange half must still blend pink while
-  // the red half stays solid. (Caught by the browser check on a logo
-  // with a red circle touching an orange triangle: a per-label mean
-  // averaged the two colours away and nothing blended.)
+  // and one component — both halves fill red, the closest pen.
   const img = makeImage(120, 140, (x, y) => {
     if (x >= 20 && x < 60 && y >= 40 && y < 100) return [220, 40, 35]; // red
     if (x >= 60 && x < 100 && y >= 40 && y < 100) return [230, 120, 40]; // orange
     return [255, 255, 255];
   });
   const r = convertImage(img, { shading: 'contourfill' }, BIC);
-  const g = groups(r);
-  assert.ok((g.T2 || 0) > 0, `orange half blends pink, got ${JSON.stringify(g)}`);
-  assert.ok((g.T1 || 0) > 0, `red half stays red, got ${JSON.stringify(g)}`);
+  assert.deepEqual(groups(r), { T1: r.pathCount }, `both halves red, got ${JSON.stringify(groups(r))}`);
 });
 
 test('contourfill grid infill inks roughly twice the lines infill', () => {

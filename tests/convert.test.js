@@ -130,7 +130,6 @@ test('settings defaults match the HTML controls', () => {
   assert.equal(DEFAULT_SETTINGS.cfPattern, 'lines');
   assert.equal(DEFAULT_SETTINGS.cfAngle, 45);
   assert.equal(DEFAULT_SETTINGS.cfFill, true);
-  assert.equal(DEFAULT_SETTINGS.cfBlend, true);
   assert.equal(DEFAULT_SETTINGS.penSet, 'bic');
   assert.deepEqual(Object.keys(DEFAULT_SETTINGS).sort(), Object.keys(DEFAULT_SETTINGS).sort());
 });

@@ -34,7 +34,7 @@ src/
                     pen sampling: cmykChannelPen, see below)
     contourfill.js  Contour + fill (2026-12-06, replaces Gradient hatch):
                     posterize to nearest pen, marching-squares sharp
-                    contours, slicer-style infill, per-line CMYK blend
+                    contours, slicer-style infill in the closest pen
     stripes.js      Wave stripes (cmykstripes) + compensation tables
     ported.js       TSP, Colour TSP, Stipple, Spiral, Dither
     contours.js     FDoG contour tracing + de-overlap
@@ -70,17 +70,19 @@ a valid SVG from a synthetic photo (plus determinism, monochrome stripes,
 pen-set switching, and night detection). `tests/contourfill.test.js`
 covers the Contour + fill mode specifically: a square traces to exactly
 4 corners + close, fill stays inside the outline, near-pen colours fill
-solid while orange blends pink/red/black, the blend is decided per
-infill line (not per label), neutrals fill black only, specks are
-dropped, Grid inks ~2x Lines, a pale 1 px bridge across a counter is
-denoised away while a solid thin line is kept, a small counter survives
-detail 0, a traced circle is a smooth vector (no staircase turns), and
-two touching squares share one edge drawn once in the darker pen.
+solid and in-between colours band to their closest pen, neutrals fill
+black only, specks are dropped, Grid inks ~2x Lines, a pale 1 px bridge
+across a counter is denoised away while a solid thin line is kept, a
+small counter survives detail 0, a traced circle is a smooth vector
+(no staircase turns), and two touching squares share one edge drawn
+once in the darker pen.
 
 Contour + fill replaced Gradient hatch on 2026-12-06 (see
 `src/engines/contourfill.js` for the design: posterize to nearest pen,
-marching-squares contours at pixel edges, slicer-style infill, per-line
-pseudo-CMYK blend). Fixed 2026-12-06 after a PCBWay-logo report: a 1 px
+marching-squares contours at pixel edges, slicer-style infill in the
+closest pen). The per-line CMYK blend was removed 2026-12-07 — it
+doesn't work well for this type of infill. Fixed 2026-12-06 after a
+PCBWay-logo report: a 1 px
 anti-aliased bridge across a counter drew as a diagonal joining parts
 that were never joined (now a denoise pass breaks pale 1 px bridges,
 paper counters are never merged by the Detail cleanup, and the chain

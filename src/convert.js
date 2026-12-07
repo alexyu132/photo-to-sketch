@@ -39,7 +39,7 @@ export const DEFAULT_SETTINGS = {
   brightness: 0, contrast: 0, saturation: 0,
   flowSpacing: 1, smooth: 2.5, adaptiveSmooth: true,
   strokeLen: 1,
-  cfSpacing: 1, cfPattern: "lines", cfAngle: 45, cfFill: true, cfBlend: true,
+  cfSpacing: 1, cfPattern: "lines", cfAngle: 45, cfFill: true,
   stripeSpacing: 0.4, stripeAmp: 0.4, stripeLen: 1.5,
   stripeMod: "both", stripeGaps: false, stripeMono: false,
   tspPoints: 6000, tspGamma: 3, tspEdge: 1.2, tspRelax: 3, tspSmooth: 1,
