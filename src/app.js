@@ -38,7 +38,7 @@ let rng = createRng(pSeed);
 const SHADING_HINTS = {
   flowfield: "Smoothest lines. Fast plot.",
   flow: "Best for dark, textured backgrounds.",
-  gradient: "Best on smooth walls and gradients.",
+  contourfill: "Sharp outlines for logos and diagrams, with printer-style infill.",
   cmykstripes: "Vertical wave stripes — each driven by its own ink channel.",
   off: "Edges only. Fastest plot.",
   tsp: "One continuous line through sampled points.",
@@ -58,17 +58,24 @@ function bindSeg(id, fn) {
 }
 bindSeg("shadingSeg", function (v) {
   shading = v;
-  $("shadingOut").textContent = { flowfield: "Flow field", flow: "Flow", gradient: "Gradient", cmykstripes: "Wave stripes", off: "Off", tsp: "TSP", colour: "Colour TSP", stipple: "Stipple", spiral: "Spiral", dither: "Dither" }[v];
+  $("shadingOut").textContent = { flowfield: "Flow field", flow: "Flow", contourfill: "Contour + fill", cmykstripes: "Wave stripes", off: "Off", tsp: "TSP", colour: "Colour TSP", stipple: "Stipple", spiral: "Spiral", dither: "Dither" }[v];
   $("shadingHint").textContent = SHADING_HINTS[v];
+  /* Contour detail means something different in Contour + fill (smallest
+     kept flat area, not FDoG threshold), so its hint follows the mode */
+  const detailHint = $("detailHint");
+  if (detailHint) detailHint.textContent = (v === "contourfill")
+    ? "Low = only large flat areas. High = keep small details and text."
+    : "Low = strongest outlines only. High = fine texture.";
   /* each engine shows only its own bespoke controls */
-  ["flowfield", "flow", "gradient", "cmykstripes", "off", "tsp", "colour", "stipple", "spiral", "dither"].forEach(function (k) {
+  ["flowfield", "flow", "contourfill", "cmykstripes", "off", "tsp", "colour", "stipple", "spiral", "dither"].forEach(function (k) {
     $("panel-" + k).style.display = (k === v) ? "" : "none";
   });
   /* Density and the cap only feed Sketch's shading engines — the ported
      engines carry their own amount controls, CMYK stripes has its own
-     Stripe spacing slider and reads the uncapped darkness, so hide the
-     group for them and for Contours only */
-  const noShade = (v === "off" || v === "cmykstripes" || !!PORTED[v]);
+     Stripe spacing slider and reads the uncapped darkness, and Contour +
+     fill has its own Fill spacing, so hide the group for them and for
+     Contours only */
+  const noShade = (v === "off" || v === "cmykstripes" || v === "contourfill" || !!PORTED[v]);
   $("densityField").style.display = noShade ? "none" : "";
   $("capField").style.display = noShade ? "none" : "";
   $("shadingAmountHead").style.display = noShade ? "none" : "";
@@ -77,11 +84,15 @@ bindSeg("shadingSeg", function (v) {
      directly and never touches that pipeline, so the slider is dead
      there (verified: the coral SVG is byte-identical at Dramatic 0 vs
      100). Hide it for Wave stripes and for Off, where there is no
-     shading at all. */
-  const noDramatic = (v === "off" || v === "cmykstripes");
+     shading at all. Contour + fill likewise never reads the tone
+     pipeline (its labels come from the RGB channels), so hide it there
+     too. */
+  const noDramatic = (v === "off" || v === "cmykstripes" || v === "contourfill");
   $("dramaticField").style.display = noDramatic ? "none" : "";
   /* Wave stripes is a complete drawing on its own, and so are the
-     ported engines — contours would just clutter them */
+     ported engines — contours would just clutter them. Contour + fill
+     keeps the Contour detail slider: there it sets the smallest kept
+     flat area instead of the FDoG threshold. */
   const noContour = (v === "cmykstripes" || !!PORTED[v]);
   $("contourHead").style.display = noContour ? "none" : "";
   $("contourField").style.display = noContour ? "none" : "";
@@ -101,8 +112,13 @@ function syncFlowSpacing() {
 $("flowSpacing").addEventListener("input", syncFlowSpacing);
 $("smooth").addEventListener("input", function () { $("smoothOut").textContent = parseFloat($("smooth").value).toFixed(1) + " mm"; });
 $("strokeLen").addEventListener("input", function () { $("strokeLenOut").textContent = parseFloat($("strokeLen").value).toFixed(2) + "×"; });
-$("hatchAngle").addEventListener("input", function () {
-  $("hatchAngleOut").textContent = this.value + "°";
+function syncCfSpacing() {
+  const v = parseFloat($("cfSpacing").value);
+  $("cfSpacingOut").textContent = v.toFixed(2) + "× · " + (0.5 * v).toFixed(1) + "–" + (2.9 * v).toFixed(1) + " mm";
+}
+$("cfSpacing").addEventListener("input", syncCfSpacing);
+$("cfAngle").addEventListener("input", function () {
+  $("cfAngleOut").textContent = this.value + "°";
 });
 $("stripeSpacing").addEventListener("input", function () { $("stripeSpacingOut").textContent = parseFloat($("stripeSpacing").value).toFixed(1) + " mm"; });
 $("stripeAmp").addEventListener("input", function () { $("stripeAmpOut").textContent = parseFloat($("stripeAmp").value).toFixed(2) + " mm"; });
@@ -214,7 +230,9 @@ function readSettings() {
     densityCap: num("densityCap"),
     brightness: num("brightness"), contrast: num("contrast"), saturation: num("saturation"),
     flowSpacing: num("flowSpacing"), smooth: num("smooth"), adaptiveSmooth: chk("adaptiveSmooth"),
-    strokeLen: num("strokeLen"), hatchAngle: num("hatchAngle"),
+    strokeLen: num("strokeLen"),
+    cfSpacing: num("cfSpacing"), cfPattern: $("cfPattern").value, cfAngle: num("cfAngle"),
+    cfFill: chk("cfFill"), cfBlend: chk("cfBlend"),
     stripeSpacing: num("stripeSpacing"), stripeAmp: num("stripeAmp"), stripeLen: num("stripeLen"),
     stripeMod: $("stripeMod").value, stripeGaps: chk("stripeGaps"), stripeMono: chk("stripeMono"),
     tspPoints: num("tspPoints"), tspGamma: num("tspGamma"), tspEdge: num("tspEdge"),
@@ -231,8 +249,8 @@ function readSettings() {
 
 /* ============ Convert (automatic: on upload and on any control change) ============ */
 ["shadingSeg"].forEach(function (id) { $(id).addEventListener("click", function () { if (state.img && !state.busy) setTimeout(convert, 30); }); });
-["density", "detail", "dramatic", "densityCap", "brightness", "contrast", "saturation", "flowSpacing", "smooth", "strokeLen", "hatchAngle", "stripeSpacing", "stripeAmp", "stripeLen", "stripeMod", "stripeGaps", "stripeMono", "tspPoints", "tspGamma", "tspEdge", "tspRelax", "tspSmooth", "colPoints", "colPaper", "colSat", "stipRelax", "stipPoints", "stipGamma", "stipR", "spirPitch", "spirMod", "spirPaper", "dithCell", "dithDot"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
-["fillWhite", "colour", "stipVary", "colSmooth", "adaptiveSmooth"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
+["density", "detail", "dramatic", "densityCap", "brightness", "contrast", "saturation", "flowSpacing", "smooth", "strokeLen", "cfSpacing", "cfAngle", "cfPattern", "stripeSpacing", "stripeAmp", "stripeLen", "stripeMod", "stripeGaps", "stripeMono", "tspPoints", "tspGamma", "tspEdge", "tspRelax", "tspSmooth", "colPoints", "colPaper", "colSat", "stipRelax", "stipPoints", "stipGamma", "stipR", "spirPitch", "spirMod", "spirPaper", "dithCell", "dithDot"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
+["fillWhite", "colour", "stipVary", "colSmooth", "adaptiveSmooth", "cfFill", "cfBlend"].forEach(function (id) { $(id).addEventListener("change", function () { if (state.img && !state.busy) convert(); }); });
 $("penSet").addEventListener("change", function () { setPenSet($("penSet").value); if (state.img && !state.busy) convert(); });
 
 function convert() {
@@ -337,6 +355,7 @@ $("copyBtn").addEventListener("click", function () {
 });
 syncDensity();
 syncFlowSpacing();
+syncCfSpacing();
 
 /* ============ Persist settings ============ */
 const SETTINGS_KEY = "photoToSketch.settings.v1";
@@ -379,6 +398,7 @@ function loadSettings() {
   if (s.penSet) setPenSet(s.penSet);
   syncDensity();
   syncFlowSpacing();
+  syncCfSpacing();
 }
 /* save on any settings change, on segmented picks, and on view switches */
 document.querySelector(".controls").addEventListener("change", saveSettings);

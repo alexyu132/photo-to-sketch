@@ -30,8 +30,11 @@ src/
   rng.js            Seeded LCG (default seed 1234567)
   constants.js      Bed size, line width, grid dims
   engines/
-    flow.js         Gradient hatch, Flow squiggle, Flow field (per-stroke
-                    pseudo-CMYK pen sampling: cmykChannelPen, see below)
+    flow.js         Flow squiggle, Flow field (per-stroke pseudo-CMYK
+                    pen sampling: cmykChannelPen, see below)
+    contourfill.js  Contour + fill (2026-12-06, replaces Gradient hatch):
+                    posterize to nearest pen, marching-squares sharp
+                    contours, slicer-style infill, per-line CMYK blend
     stripes.js      Wave stripes (cmykstripes) + compensation tables
     ported.js       TSP, Colour TSP, Stipple, Spiral, Dither
     contours.js     FDoG contour tracing + de-overlap
@@ -64,7 +67,19 @@ Covers OKLab/colour helpers, pen matching for both pen sets, stripe
 compensation tables, geometry, blur/tracing, tour machinery, the seeded
 RNG, and a smoke test that every one of the 10 shading engines produces
 a valid SVG from a synthetic photo (plus determinism, monochrome stripes,
-pen-set switching, and night detection).
+pen-set switching, and night detection). `tests/contourfill.test.js`
+covers the Contour + fill mode specifically: a square traces to exactly
+4 corners + close, fill stays inside the outline, near-pen colours fill
+solid while orange blends pink/red/black, the blend is decided per
+infill line (not per label), neutrals fill black only, specks are
+dropped, and Grid inks ~2x Lines.
+
+Contour + fill replaced Gradient hatch on 2026-12-06 (see
+`src/engines/contourfill.js` for the design: posterize to nearest pen,
+marching-squares contours at pixel edges, slicer-style infill, per-line
+pseudo-CMYK blend). The equivalence harness below predates the swap, so
+its Gradient hatch scenarios no longer apply; every other engine is
+unchanged by the swap.
 
 ## Equivalence check
 

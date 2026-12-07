@@ -48,9 +48,9 @@
       <div class="field">
         <div class="lab"><span>Shading engine</span><output id="shadingOut">Flow field</output></div>
         <div class="seg" id="shadingSeg" role="group" aria-label="Shading engine">
-          <button type="button" data-v="flowfield" aria-pressed="true" class="wide">≋ Flow field — evenly spaced</button>
+          <button type="button" data-v="flowfield" aria-pressed="true">≋ Flow field — evenly spaced</button>
           <button type="button" data-v="flow" aria-pressed="false">〜 Flow squiggle</button>
-          <button type="button" data-v="gradient" aria-pressed="false">✕ Gradient hatch</button>
+          <button type="button" data-v="contourfill" aria-pressed="false">▣ Contour + fill</button>
           <button type="button" data-v="cmykstripes" aria-pressed="false">∿ Wave stripes</button>
           <button type="button" data-v="off" aria-pressed="false">○ Contours only</button>
           <button type="button" data-v="tsp" aria-pressed="false">⌇ TSP scribble</button>
@@ -91,12 +91,36 @@
         </div>
       </div>
 
-      <div class="enginePanel" id="panel-gradient" style="display:none">
+      <div class="enginePanel" id="panel-contourfill" style="display:none">
         <div class="field">
-          <label for="hatchAngle">Hatch angle <output id="hatchAngleOut">0°</output></label>
-          <input type="range" id="hatchAngle" min="0" max="90" step="0.5" value="0" aria-label="Hatch angle offset, 0 to 90 degrees" />
-          <p class="hint">Match to a dominant slope in the photo.</p>
+          <label for="cfSpacing">Fill spacing <output id="cfSpacingOut">1.00× · 0.5–2.9 mm</output></label>
+          <input type="range" id="cfSpacing" min="0.5" max="2" step="0.05" value="1" aria-label="Fill spacing, 0.5 to 2 times" />
+          <p class="hint">Spacing follows the colour&rsquo;s darkness — dense in dark areas, sparse in pale ones — like Flow field.</p>
         </div>
+        <div class="field">
+          <label for="cfAngle">Infill angle <output id="cfAngleOut">45°</output></label>
+          <input type="range" id="cfAngle" min="0" max="90" step="5" value="45" aria-label="Infill angle, 0 to 90 degrees" />
+          <p class="hint">Direction of the infill lines, like a slicer&rsquo;s infill angle.</p>
+        </div>
+        <div class="field">
+          <label for="cfPattern">Infill pattern</label>
+          <select id="cfPattern">
+            <option value="lines" selected>Lines — one direction</option>
+            <option value="grid">Grid — two directions</option>
+          </select>
+          <p class="hint">Grid crosses a second set of lines at 90° for a denser fill.</p>
+        </div>
+        <div class="field" style="display:grid;gap:8px">
+          <label class="check">
+            <input type="checkbox" id="cfFill" checked />
+            <span><b>Fill colour areas</b><span>Printer-style infill inside the outlines. Untick for outlines only.</span></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="cfBlend" checked />
+            <span><b>Blend in-between colours</b><span>Where no pen matches a flat colour, split its infill across the CMYK channel pens — the same blend Flow field uses.</span></span>
+          </label>
+        </div>
+        <p class="hint">Traces flat-colour boundaries at pixel edges — no smoothing, so corners stay sharp. Best on logos, diagrams and flat artwork; photos posterize into pen-colour bands.</p>
       </div>
 
       <div class="enginePanel" id="panel-cmykstripes" style="display:none">
@@ -276,7 +300,7 @@
       <div class="field" id="contourField">
         <label for="detail">Contour detail <output id="detailOut">55</output></label>
         <input type="range" id="detail" min="0" max="100" step="0.5" value="55" />
-        <p class="hint">Low = strongest outlines only. High = fine texture.</p>
+        <p class="hint" id="detailHint">Low = strongest outlines only. High = fine texture.</p>
       </div>
 
       <h3 class="grouphead">Tone — every engine</h3>

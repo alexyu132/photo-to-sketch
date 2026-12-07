@@ -25,7 +25,7 @@ function assertValidSvg(result) {
 }
 
 const ENGINES = [
-  'flowfield', 'flow', 'gradient', 'cmykstripes', 'off',
+  'flowfield', 'flow', 'contourfill', 'cmykstripes', 'off',
   'tsp', 'colour', 'stipple', 'spiral', 'dither',
 ];
 
@@ -50,7 +50,7 @@ test('smoke: a blank white photo produces an (almost) empty drawing', () => {
 
 test('determinism: flowfield and stripes reproduce byte-identical SVG', () => {
   const img = photoLike();
-  for (const engine of ['flowfield', 'gradient', 'flow', 'cmykstripes', 'off', 'spiral', 'dither']) {
+  for (const engine of ['flowfield', 'contourfill', 'flow', 'cmykstripes', 'off', 'spiral', 'dither']) {
     const a = convertImage(img, { ...SMALL, shading: engine }, getPenSet('bic'));
     const b = convertImage(img, { ...SMALL, shading: engine }, getPenSet('bic'));
     assert.equal(a.svg, b.svg, `${engine} deterministic`);
@@ -126,6 +126,11 @@ test('settings defaults match the HTML controls', () => {
   assert.equal(DEFAULT_SETTINGS.detail, 55);
   assert.equal(DEFAULT_SETTINGS.dramatic, 35);
   assert.equal(DEFAULT_SETTINGS.stripeSpacing, 0.4);
+  assert.equal(DEFAULT_SETTINGS.cfSpacing, 1);
+  assert.equal(DEFAULT_SETTINGS.cfPattern, 'lines');
+  assert.equal(DEFAULT_SETTINGS.cfAngle, 45);
+  assert.equal(DEFAULT_SETTINGS.cfFill, true);
+  assert.equal(DEFAULT_SETTINGS.cfBlend, true);
   assert.equal(DEFAULT_SETTINGS.penSet, 'bic');
   assert.deepEqual(Object.keys(DEFAULT_SETTINGS).sort(), Object.keys(DEFAULT_SETTINGS).sort());
 });

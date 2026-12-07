@@ -21,8 +21,9 @@ import { simplify, pathLen, orderNN, mergeStrokes } from './geometry.js';
 import { buildPortGrids } from './grids.js';
 import { buildField } from './field.js';
 import { pNnTour } from './tour.js';
-import { gradientPass, flowPass, flowFieldPass } from './engines/flow.js';
+import { flowPass, flowFieldPass } from './engines/flow.js';
 import { cmykStripePass } from './engines/stripes.js';
+import { contourFillPass } from './engines/contourfill.js';
 import { portTSP, portColour, portStipple, portSpiral, portDither } from './engines/ported.js';
 import { contourPass } from './engines/contours.js';
 import { createRng, DEFAULT_SEED } from './rng.js';
@@ -37,7 +38,8 @@ export const DEFAULT_SETTINGS = {
   density: 1, detail: 55, dramatic: 35, densityCap: 100,
   brightness: 0, contrast: 0, saturation: 0,
   flowSpacing: 1, smooth: 2.5, adaptiveSmooth: true,
-  strokeLen: 1, hatchAngle: 0,
+  strokeLen: 1,
+  cfSpacing: 1, cfPattern: "lines", cfAngle: 45, cfFill: true, cfBlend: true,
   stripeSpacing: 0.4, stripeAmp: 0.4, stripeLen: 1.5,
   stripeMod: "both", stripeGaps: false, stripeMono: false,
   tspPoints: 6000, tspGamma: 3, tspEdge: 1.2, tspRelax: 3, tspSmooth: 1,
@@ -207,13 +209,14 @@ export function convertImage(imageData, settings, pens, seedOrRng = DEFAULT_SEED
   const shading = s.shading;
   // Shared direction field + FDoG edge response, built once for the
   // engines that trace along them (flow field and the contour pass).
-  if (shading === "flowfield" || shading === "flow" || shading === "gradient" || shading === "off") {
+  // Contour + fill traces its own sharp boundaries and needs neither.
+  if (shading === "flowfield" || shading === "flow" || shading === "off") {
     ctx.ensureGrids();
     ctx.field = buildField(ctx.grids, { W, H, mmPx }, s.smooth, s.adaptiveSmooth);
   }
-  if (shading === "gradient") gradientPass(ctx, 1, 5);
-  else if (shading === "flow") flowPass(ctx, 1);
+  if (shading === "flow") flowPass(ctx, 1);
   else if (shading === "flowfield") flowFieldPass(ctx);
+  else if (shading === "contourfill") contourFillPass(ctx);
   else if (shading === "cmykstripes") cmykStripePass(ctx);
   else if (shading === "tsp") portTSP(ctx);
   else if (shading === "colour") portColour(ctx);
@@ -223,7 +226,9 @@ export function convertImage(imageData, settings, pens, seedOrRng = DEFAULT_SEED
 
   // Wave stripes draws no contours — the stripes carry the image alone.
   // The ported engines are complete drawings too, so they skip contours.
-  if (shading !== "cmykstripes" && !PORTED[shading]) {
+  // Contour + fill draws its own sharp contours and must not get the
+  // blurred FDoG pass on top of them.
+  if (shading !== "cmykstripes" && shading !== "contourfill" && !PORTED[shading]) {
     contourPass(ctx);
   }
 

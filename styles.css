@@ -71,7 +71,6 @@
   select{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:0;padding:9px 10px;font-weight:700}
   .seg{display:grid;grid-template-columns:1fr 1fr;gap:0;border:1px solid var(--border)}
   .seg button{border:0;border-right:1px solid var(--hairline);border-bottom:1px solid var(--hairline);background:var(--surface);color:var(--text);border-radius:0;padding:10px 6px;font-weight:800;font-size:11px;letter-spacing:.035em;text-transform:uppercase}
-  .seg button.wide{grid-column:1/-1;border-right:0}
   .seg button[aria-pressed="true"]{background:var(--text);color:var(--bg)}
   .seg button:hover:not([aria-pressed="true"]){background:var(--soft)}
   .seg3{display:grid;grid-template-columns:repeat(3,1fr);gap:0;border:1px solid var(--border)}

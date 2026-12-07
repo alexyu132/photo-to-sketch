@@ -1,6 +1,8 @@
-// Shading engines: Gradient hatch, Flow squiggle, Flow field.
+// Shading engines: Flow squiggle, Flow field.
 // Each takes the converter context `ctx` (see convert.js) and appends
 // strokes via ctx.addStroke(). Logic verbatim from index.html.
+// (Gradient hatch lived here until 2026-12-06, when Contour + fill
+// replaced it — see engines/contourfill.js.)
 
 import { traceLine } from '../image.js';
 import { pathLen, rdp, smoothFlowLine } from '../geometry.js';
@@ -8,31 +10,6 @@ import { bayerDither } from '../pens.js';
 import { cmykChannelPen } from '../cmyk.js';
 
 const D45X = Math.cos(Math.PI / 4), D45Y = Math.sin(Math.PI / 4);
-
-// Gradient (straight hatch, clipped runs).
-export function gradientPass(ctx, spacingScale, levels) {
-  const { W, H, dark, density } = ctx;
-  const dirs = [Math.PI / 4, -Math.PI / 4, 0];
-  for (let li = 0; li < levels; li++) {
-    const thr = 0.10 + li * 0.20; // darkness threshold per level
-    let spacing = (30 - li * 5.5) / density * spacingScale;
-    if (spacing < 2.2) spacing = 2.2;
-    const dir = dirs[li % dirs.length] + ctx.s.hatchAngle * Math.PI / 180; // Hatch angle slider rotates the whole set
-    const dx = Math.cos(dir), dy = Math.sin(dir), px = -dy, py = dx;
-    const diag = Math.hypot(W, H);
-    for (let o = -diag; o < diag; o += spacing) {
-      let run = null;
-      for (let s = -diag; s < diag; s += 2) {
-        const cx = W / 2 + dx * s + px * o, cy = H / 2 + dy * s + py * o;
-        const xi = Math.round(cx), yi = Math.round(cy);
-        const ok = xi >= 0 && yi >= 0 && xi < W && yi < H && dark[yi * W + xi] >= thr && !ctx.isPaper(yi * W + xi);
-        if (ok) { if (!run) run = [[cx, cy]]; else run.push([cx, cy]); }
-        else { if (run && run.length > 3) ctx.addStroke(run); run = null; }
-      }
-      if (run && run.length > 3) ctx.addStroke(run);
-    }
-  }
-}
 
 // Flow (streamlines per tone level).
 export function flowPass(ctx, spacingScale) {

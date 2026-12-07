@@ -1,0 +1,335 @@
+// Contour + fill: sharp outlines for logos, diagrams and flat artwork,
+// with 3D-printer-style infill as a second step. Replaces Gradient hatch
+// (2026-12-06): gradient hatch blurred edges and hatched by tone, which
+// is the wrong tool for flat colour shapes.
+//
+// How it works:
+//  1. Posterize — every pixel is labelled by its nearest pen in OKLab
+//     (neutrals go black; near-white is paper), so a flat colour area
+//     becomes one region with a hard boundary. No blur anywhere, so the
+//     boundary sits within ~1 px of the true edge.
+//  2. Clean up — connected components smaller than the Detail slider's
+//     minimum area are reassigned to their majority neighbour (JPEG
+//     specks and texture vanish instead of drawing as tiny loops).
+//  3. Contours — the region boundaries are traced with marching squares
+//     on the label map (pixel edges, not a smoothed field), then RDP-
+//     simplified at 0.1 mm. Corners stay corners: nothing here smooths.
+//     A boundary shared by two colours is drawn once, in the darker pen.
+//  4. Fill — a second, separate step: slicer-style infill lines at the
+//     Infill angle, clipped to each region and inset ~0.15 mm from its
+//     outline, spaced by the region's darkness (dense in dark areas,
+//     sparse in pale ones — the Flow-field spacing curve, so a pale fill
+//     reads pale). Lines, or Grid (a second pass at +90 deg).
+//  5. Blend — where a region's mean colour is far from any pen (OKLab
+//     distance > 0.10), its infill lines split across the pseudo-CMYK
+//     channel pens (cmykChannelPen, the Flow-field blend), so orange
+//     fills pink/red/black in proportion instead of banding to red.
+//     Colours close to a pen fill solid in that pen. The blend is
+//     decided per infill line from the colour beneath that line, not
+//     per label: two colours sharing a pen (a red circle touching an
+//     orange triangle) must not average each other away.
+
+import { rdp, pathLen } from '../geometry.js';
+import { nearestPen, bayerDither } from '../pens.js';
+import { rgbToOklab, srgbToLin } from '../color.js';
+import { cmykChannelPen } from '../cmyk.js';
+
+// Below this HSV saturation a pixel can only be black (neutrals). The
+// gate is low on purpose — the 2026-11-27 stripes revert showed a 0.25
+// gate sends pale blues to black; without any gate a mid grey's nearest
+// pen is turquoise and a light grey's is sky.
+const SAT_GATE = 0.10;
+// OKLab distance from a region's mean colour to its pen: closer draws
+// solid in that pen, farther blends across the CMYK channel pens.
+// Measured 2026-12-06: near-pen colours sit at 0.00-0.08 (red circle
+// 0.019, teal 0.061, green 0.076, violet 0.084), between-pen colours at
+// 0.13+ (orange 0.130, dark blue 0.139, salmon 0.161).
+const BLEND_DIST = 0.10;
+const MIN_CONTOUR_MM = 1.0;
+
+function buildLabels(ctx) {
+  const { W, H, N, R, G, B, pens, colour } = ctx;
+  const labels = new Int16Array(N);
+  if (!colour) {
+    for (let i = 0; i < N; i++) labels[i] = ctx.isPaper(i) ? -1 : 0;
+    return labels;
+  }
+  // Nearest-pen lookup, cached per 5-bit RGB bucket (32,768 buckets):
+  // flat artwork reuses a handful of colours, so the cache makes the
+  // per-pixel OKLab match cheap; bucketing shifts a boundary by at most
+  // the 8-level quantisation, far below a pixel's worth of edge error.
+  const cache = new Map();
+  for (let i = 0; i < N; i++) {
+    if (ctx.isPaper(i)) { labels[i] = -1; continue; }
+    const r = R[i], g = G[i], b = B[i];
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    let v = cache.get(key);
+    if (v === undefined) {
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const sat = mx > 0 ? (mx - mn) / mx : 0;
+      v = sat < SAT_GATE ? 0 : pens.indexOf(nearestPen(pens, r, g, b, true));
+      cache.set(key, v);
+    }
+    labels[i] = v;
+  }
+  return labels;
+}
+
+// Reassign connected components smaller than minArea to their majority
+// neighbouring label (paper included, so pinholes inside a colour fill
+// in). Two passes: a small component's neighbour may itself be small and
+// get reassigned in the same pass. 4-connectivity, so a diagonal touch
+// does not merge two regions.
+function cleanupLabels(labels, W, H, minArea) {
+  const N = W * H;
+  const seen = new Uint8Array(N);
+  const stack = [];
+  for (let pass = 0; pass < 2; pass++) {
+    seen.fill(0);
+    for (let start = 0; start < N; start++) {
+      if (seen[start]) continue;
+      const lab = labels[start];
+      stack.length = 0;
+      stack.push(start);
+      seen[start] = 1;
+      const comp = [];
+      while (stack.length) {
+        const cur = stack.pop();
+        comp.push(cur);
+        const cx = cur % W, cy = (cur / W) | 0;
+        if (cx > 0 && !seen[cur - 1] && labels[cur - 1] === lab) { seen[cur - 1] = 1; stack.push(cur - 1); }
+        if (cx < W - 1 && !seen[cur + 1] && labels[cur + 1] === lab) { seen[cur + 1] = 1; stack.push(cur + 1); }
+        if (cy > 0 && !seen[cur - W] && labels[cur - W] === lab) { seen[cur - W] = 1; stack.push(cur - W); }
+        if (cy < H - 1 && !seen[cur + W] && labels[cur + W] === lab) { seen[cur + W] = 1; stack.push(cur + W); }
+      }
+      if (comp.length >= minArea) continue;
+      const votes = new Map();
+      for (let k = 0; k < comp.length; k++) {
+        const px = comp[k], pxX = px % W, pxY = (px / W) | 0;
+        const nb = [];
+        if (pxX > 0) nb.push(labels[px - 1]);
+        if (pxX < W - 1) nb.push(labels[px + 1]);
+        if (pxY > 0) nb.push(labels[px - W]);
+        if (pxY < H - 1) nb.push(labels[px + W]);
+        for (let n = 0; n < nb.length; n++) {
+          if (nb[n] === lab) continue;
+          votes.set(nb[n], (votes.get(nb[n]) || 0) + 1);
+        }
+      }
+      let best = lab, bestN = 0;
+      votes.forEach(function (n, l) { if (n > bestN) { bestN = n; best = l; } });
+      if (best !== lab) for (let k = 0; k < comp.length; k++) labels[comp[k]] = best;
+    }
+  }
+}
+
+// Trace every boundary between different labels as polylines, one pen
+// per run. `labels` is an Int16Array (W*H), -1 for paper, else a pen
+// index. Returns [{ pts, pen }] in image-px coords, RDP-simplified.
+// The boundary runs along pixel edges (half a pixel from either centre),
+// so a straight logo edge comes out as two points and a sharp corner
+// stays a corner. No border segments: a region that runs off the photo
+// edge ends as an open polyline at the edge instead of drawing a frame
+// around the bed.
+export function traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps) {
+  const VW = W + 1;
+  const segs = []; // { a, b, l1, l2 } — vertex ids and the labels each side
+  function penForPair(l1, l2) {
+    if (l1 < 0) return pens[l2];
+    if (l2 < 0) return pens[l1];
+    const a = pens[l1], b = pens[l2];
+    const la = a.lab ? a.lab[0] : 0.5, lb = b.lab ? b.lab[0] : 0.5;
+    return la <= lb ? a : b; // shared boundary: the darker pen defines it
+  }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const l = labels[y * W + x];
+    if (x + 1 < W) {
+      const r = labels[y * W + x + 1];
+      if (r !== l) segs.push({ a: y * VW + x + 1, b: (y + 1) * VW + x + 1, l1: l, l2: r });
+    }
+    if (y + 1 < H) {
+      const d = labels[(y + 1) * W + x];
+      if (d !== l) segs.push({ a: (y + 1) * VW + x, b: (y + 1) * VW + x + 1, l1: l, l2: d });
+    }
+  }
+  const adj = new Map();
+  segs.forEach(function (s, i) {
+    if (!adj.has(s.a)) adj.set(s.a, []);
+    if (!adj.has(s.b)) adj.set(s.b, []);
+    adj.get(s.a).push(i);
+    adj.get(s.b).push(i);
+  });
+  const vx = function (id) { return id % VW; };
+  const vy = function (id) { return Math.floor(id / VW); };
+  const used = new Uint8Array(segs.length);
+  const out = [];
+  const minLenPx = MIN_CONTOUR_MM / mmPx;
+  for (let si = 0; si < segs.length; si++) {
+    if (used[si]) continue;
+    used[si] = 1;
+    const s0 = segs[si];
+    const pts = [[vx(s0.a), vy(s0.a)], [vx(s0.b), vy(s0.b)]];
+    const segPens = [penForPair(s0.l1, s0.l2)];
+    let cur = s0.b, prev = s0.a;
+    const start = s0.a;
+    let closed = false;
+    // Greedy chain: at each vertex take the unused segment that
+    // continues straightest, so a junction (three regions meeting)
+    // keeps each boundary on its own line instead of turning onto
+    // another region's edge.
+    for (let guard = 0; guard <= segs.length; guard++) {
+      const inDx = vx(cur) - vx(prev), inDy = vy(cur) - vy(prev);
+      let best = -1, bestDot = -Infinity;
+      const cands = adj.get(cur) || [];
+      for (let ci = 0; ci < cands.length; ci++) {
+        if (used[cands[ci]]) continue;
+        const c = segs[cands[ci]];
+        const nxt = c.a === cur ? c.b : c.a;
+        const dot = (vx(nxt) - vx(cur)) * inDx + (vy(nxt) - vy(cur)) * inDy;
+        if (dot > bestDot) { bestDot = dot; best = cands[ci]; }
+      }
+      if (best < 0) break;
+      used[best] = 1;
+      const bs = segs[best];
+      const nxt = bs.a === cur ? bs.b : bs.a;
+      pts.push([vx(nxt), vy(nxt)]);
+      segPens.push(penForPair(bs.l1, bs.l2));
+      prev = cur; cur = nxt;
+      if (cur === start) { closed = true; break; }
+    }
+    // Split into single-pen runs (one boundary can separate different
+    // label pairs along its length), RDP each, drop short ones.
+    let runStart = 0;
+    function flushRun(endSeg) {
+      // Segments runStart..endSeg-1 share a pen; points runStart..endSeg.
+      const runPts = pts.slice(runStart, endSeg + 1);
+      const pen = segPens[runStart];
+      let simp;
+      const isWholeLoop = closed && runStart === 0 && endSeg === segPens.length;
+      if (isWholeLoop && runPts.length > 3) {
+        // Closed loop: RDP on a chain whose endpoints coincide is
+        // degenerate (zero-length chord), so split at the point farthest
+        // from the start and simplify the two halves.
+        let k = 1, kd = -1;
+        for (let i = 1; i < runPts.length - 1; i++) {
+          const d = (runPts[i][0] - runPts[0][0]) * (runPts[i][0] - runPts[0][0])
+            + (runPts[i][1] - runPts[0][1]) * (runPts[i][1] - runPts[0][1]);
+          if (d > kd) { kd = d; k = i; }
+        }
+        simp = rdp(runPts.slice(0, k + 1), rdpEps).concat(rdp(runPts.slice(k), rdpEps).slice(1));
+      } else {
+        simp = rdp(runPts, rdpEps);
+      }
+      if (simp.length >= 2 && pathLen(simp) >= minLenPx) out.push({ pts: simp, pen: pen });
+    }
+    for (let i = 1; i < segPens.length; i++) {
+      if (segPens[i] !== segPens[i - 1]) { flushRun(i); runStart = i; }
+    }
+    flushRun(segPens.length);
+  }
+  return out;
+}
+
+// Slicer-style infill for one label: straight lines at `angleDeg`,
+// spaced `spacingPx` apart, each run clipped to the label's pixels and
+// inset from the outline so it never pokes outside the region. The pen
+// for each run is decided from the colour beneath that run: close to
+// the label pen it draws solid, far from any pen it blends across the
+// CMYK channel pens (when `blend` is on).
+function infillLabel(ctx, labels, labelIdx, spacingPx, angleDeg, blend) {
+  const { W, H, pens } = ctx;
+  const th = angleDeg * Math.PI / 180;
+  const dx = Math.cos(th), dy = Math.sin(th), px = -dy, py = dx;
+  const diag = Math.hypot(W, H);
+  const inset = Math.max(1, Math.round(0.15 / ctx.mmPx)); // px: keep fill off the outline
+  const pen0 = pens[labelIdx];
+  const pen0Lab = pen0.lab;
+  for (let o = -diag; o < diag; o += spacingPx) {
+    let run = null;
+    for (let s2 = -diag; s2 < diag; s2 += 1) {
+      const cx = W / 2 + dx * s2 + px * o, cy = H / 2 + dy * s2 + py * o;
+      const xi = Math.round(cx), yi = Math.round(cy);
+      const inside = xi >= 0 && yi >= 0 && xi < W && yi < H && labels[yi * W + xi] === labelIdx;
+      if (inside) { if (!run) run = [[cx, cy]]; else run.push([cx, cy]); }
+      else {
+        if (run) emitRun(run);
+        run = null;
+      }
+    }
+    if (run) emitRun(run);
+  }
+  function emitRun(run) {
+    if (run.length <= inset * 2 + 2) return;
+    const pts = run.slice(inset, run.length - inset);
+    if (pathLen(pts) < 3) return;
+    let pen = pen0;
+    if (blend && pen0Lab) {
+      // Mean colour along this run (sampled sparsely): a run through
+      // the orange half of a red/orange shape blends, a run through
+      // the red half stays solid.
+      let sr = 0, sg = 0, sb = 0, sn = 0;
+      const step = Math.max(1, Math.floor(pts.length / 12));
+      for (let q = 0; q < pts.length; q += step) {
+        const qxi = Math.min(W - 1, Math.max(0, Math.round(pts[q][0])));
+        const qyi = Math.min(H - 1, Math.max(0, Math.round(pts[q][1])));
+        const qi = qyi * W + qxi;
+        sr += ctx.R[qi]; sg += ctx.G[qi]; sb += ctx.B[qi]; sn++;
+      }
+      const mr = sr / sn, mg = sg / sn, mb = sb / sn;
+      const lab = rgbToOklab(mr, mg, mb);
+      const d = Math.hypot(lab[0] - pen0Lab[0], lab[1] - pen0Lab[1], lab[2] - pen0Lab[2]);
+      if (d > BLEND_DIST) {
+        const mid = pts[Math.floor(pts.length / 2)];
+        pen = cmykChannelPen(mr, mg, mb, pens, bayerDither(mid[0], mid[1]));
+      }
+    }
+    ctx.addStroke(pts, pen, 3);
+  }
+}
+
+export function contourFillPass(ctx) {
+  const { W, H, N, mmPx, rdpEps, pens } = ctx;
+  const s = ctx.s;
+  const labels = buildLabels(ctx);
+  // Detail sets the smallest kept feature: detail 0 drops anything
+  // under ~300 px (~8 mm^2), detail 1 keeps anything over ~4 px.
+  const detail = ctx.detail; // 0..1
+  const minArea = Math.round(4 + (1 - detail) * (1 - detail) * 300);
+  cleanupLabels(labels, W, H, minArea);
+
+  // Contours first — they are the drawing; fill is secondary.
+  const contours = traceLabelBoundaries(labels, W, H, pens, mmPx, rdpEps);
+  contours.forEach(function (c) {
+    ctx.strokes.push({ pts: c.pts, pen: c.pen, contour: true });
+  });
+
+  if (!s.cfFill) return;
+
+  // Per-label stats: mean colour sets the infill spacing (darkness
+  // coverage); the blend decision is per infill line, in infillLabel.
+  const stats = pens.map(function () { return { n: 0, sr: 0, sg: 0, sb: 0 }; });
+  for (let i = 0; i < N; i++) {
+    const l = labels[i];
+    if (l < 0) continue;
+    const st = stats[l];
+    st.n++; st.sr += ctx.R[i]; st.sg += ctx.G[i]; st.sb += ctx.B[i];
+  }
+  const angles = s.cfPattern === "grid" ? [s.cfAngle, s.cfAngle + 90] : [s.cfAngle];
+  for (let li = 0; li < pens.length; li++) {
+    const st = stats[li];
+    if (!st.n) continue;
+    const mr = st.sr / st.n, mg = st.sg / st.n, mb = st.sb / st.n;
+    const lum = 0.2126 * mr + 0.7152 * mg + 0.0722 * mb;
+    const cov = 1 - srgbToLin(lum);
+    // Flow-field spacing curve: 0.5 mm in shadow out to 2.9 mm in
+    // light, scaled by the Fill spacing slider (same control shape as
+    // Flow spacing) — a pale fill reads pale instead of solid.
+    let spacingMm = (s.cfSpacing || 1) * (2.94 - 2.44 * Math.sqrt(Math.max(0, Math.min(1, cov))));
+    if (spacingMm < 0.35) spacingMm = 0.35;
+    if (spacingMm > 5) spacingMm = 5;
+    const spacingPx = spacingMm / mmPx;
+    for (let a = 0; a < angles.length; a++) {
+      infillLabel(ctx, labels, li, spacingPx, angles[a], ctx.colour && s.cfBlend);
+    }
+  }
+}
